@@ -30,6 +30,7 @@
 Operator가 `networkAgent.env`를 지원하는 배포에서는 기존 CR의 환경변수 목록에 추가한다. 관리되는 DaemonSet 인자를 직접 수정하거나 Operator/CRD를 교체할 필요가 없다. 이 환경변수를 읽는 network-agent 이미지가 필요하며, 기존 환경변수·credentials 참조는 보존한다. 요약을 끌 때는 세부 topology 환경변수도 함께 제거한다. opt-in 없이 세부 설정만 남기면 시작 단계에서 거부한다.
 
 - 기본값은 `-topology-summary=false`다. 기존 배포의 API 권한·송신 category를 자동으로 늘리지 않는다.
+- hostNetwork로 뜨는 OpenShift 라우터가 backend로 보내는 통신은 기본 설정에서 `unresolved_address`(노드 주소) endpoint로 나온다. `WHATAP_ATTRIBUTE_ROUTER_OBSERVER=true`를 함께 주면 라우터 Workload endpoint로 나온다. 조건과 한계는 [Pod identity](pod-identity.md#host-network-router-attribution-opt-in)에 있다.
 - `cluster_id`는 화면에 표시하는 클러스터 이름이다. WhaTap Kubernetes 프로젝트 하나는 클러스터 하나를 모니터링하므로, 설정하지 않으면 라이선스의 프로젝트 코드(pcode)를 쓴다. 이름을 붙이려면 모든 노드에 같은 값을 설정한다. 명시한 빈 값(빈 환경변수 포함)은 생략이 아니라 오류다. 값은 1~253바이트의 공백 없는 출력 가능 ASCII여야 하며, 그 밖의 이름(예: 한글)은 시작 단계에서 거부한다. 노드마다 값이 다르면 조회하는 쪽은 그 행들을 한 클러스터로 합칠 수 없다. Node 이름·OID·현재 kube context를 클러스터 이름으로 쓰지 않는다.
 - 요약 창은 1ms~60s의 정수 밀리초이며 상세 flow 창의 배수여야 한다. 기본 요약은 1분, 기존 상세는 5초다. 화면 조회 범위와 수집 창은 별개다.
 - max entries는 **모든 활성 시간 창의 연결 키 합계**다. 범위는 1~65,536. 초과하면 오류를 전파하고 중단하며, 일부 관계만으로 완전한 맵이 만들어졌다고 보고하지 않는다.
