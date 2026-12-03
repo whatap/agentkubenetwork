@@ -53,6 +53,7 @@ type pendingHTTP2 struct {
 	startedNS uint64
 	method    string
 	path      string
+	host      string
 	identity  observationIdentity
 }
 
@@ -247,6 +248,25 @@ func http2Identity(fields []hpack.HeaderField, maxPathBytes int) (method, path s
 		path = path[:maxPathBytes]
 	}
 	return method, path, status, (method != "" && path != "") || status != 0
+}
+
+// http2Authority returns the normalized :authority of a request header block;
+// a repeated or malformed one yields "".
+func http2Authority(fields []hpack.HeaderField) string {
+	host, found := "", false
+	for _, field := range fields {
+		if field.Name != ":authority" {
+			continue
+		}
+		if found {
+			return ""
+		}
+		found = true
+		if host = normalizeHost(field.Value); host == "" {
+			return ""
+		}
+	}
+	return host
 }
 
 func makeTransportKey(fragment Fragment) transportKey {

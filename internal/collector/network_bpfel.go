@@ -135,6 +135,7 @@ const (
 	networkProgObserveTcpSendmsg              = "observe_tcp_sendmsg"
 	networkProgObserveUdpRecvmsg              = "observe_udp_recvmsg"
 	networkProgObserveUdpSendmsg              = "observe_udp_sendmsg"
+	networkVarCaptureHttp1RequestHeaders      = "capture_http1_request_headers"
 )
 
 // loadNetwork returns the embedded CollectionSpec for network.
@@ -247,6 +248,7 @@ type networkMapSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type networkVariableSpecs struct {
+	CaptureHttp1RequestHeaders *ebpf.VariableSpec `ebpf:"capture_http1_request_headers"`
 }
 
 // networkObjects contains all objects after they have been loaded into the kernel.
@@ -304,6 +306,7 @@ func (m *networkMaps) Close() error {
 //
 // It can be passed to loadNetworkObjects or ebpf.CollectionSpec.LoadAndAssign.
 type networkVariables struct {
+	CaptureHttp1RequestHeaders *ebpf.Variable `ebpf:"capture_http1_request_headers"`
 }
 
 // networkPrograms contains all programs after they have been loaded into the kernel.

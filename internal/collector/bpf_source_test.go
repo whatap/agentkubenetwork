@@ -21,7 +21,7 @@ func TestBPFProductionHelperSafety(t *testing.T) {
 	if _, err := exec.LookPath(clang); err != nil {
 		t.Skip("host BPF regressions require clang and its sanitizer runtime")
 	}
-	for _, name := range []string{"scatter", "identity", "destination"} {
+	for _, name := range []string{"scatter", "identity", "destination", "http1"} {
 		t.Run(name, func(t *testing.T) {
 			output, err := exec.Command(python, "testdata/bpf_safety/run.py", "--case", name).CombinedOutput()
 			if err != nil {

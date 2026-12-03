@@ -35,7 +35,8 @@ func PackForL7(t l7.Transaction, pcode int64, oid int32) (*pack.TagCountPack, er
 		(t.Protocol == l7.ProtocolHTTP1 && t.StreamID != 0) ||
 		(t.Protocol == l7.ProtocolHTTP2 && t.StreamID == 0) || t.StreamID > math.MaxInt32 ||
 		!validEventEndpoint(t.Flow.Source) || !validEventEndpoint(t.Flow.Destination) ||
-		!validEventResolved(t.SourceResolved) || !validEventResolved(t.DestinationResolved) {
+		!validEventResolved(t.SourceResolved) || !validEventResolved(t.DestinationResolved) ||
+		(t.Host != "" && !l7.ValidHost(t.Host)) {
 		return nil, errors.New("invalid HTTP observation or pack identity")
 	}
 	p := pack.NewTagCountPack()
@@ -48,6 +49,11 @@ func PackForL7(t l7.Transaction, pcode int64, oid int32) (*pack.TagCountPack, er
 	p.Tags.PutString("dst_addr", t.Flow.Destination.Address)
 	p.Tags.PutString("http_method", t.Method)
 	p.Tags.PutString("latency_boundary", t.LatencyBoundary)
+	// The host names the Route or Ingress a router forwarded the request for.
+	// No other request exports it, so no new hostnames leave the cluster.
+	if t.Host != "" && l7.RouterClient(t.SourcePod) {
+		p.Tags.PutString("http_host", t.Host)
+	}
 	p.Data.PutLong("src_port", int64(t.Flow.Source.Port))
 	p.Data.PutLong("dst_port", int64(t.Flow.Destination.Port))
 	p.Data.PutLong("observed_at_ms", p.Time)
