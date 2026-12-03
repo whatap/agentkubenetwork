@@ -63,6 +63,60 @@ and `_pod_name` tags when known. These are persisted fields, not an offline join
 Old stored records are not rewritten. Backend readback of a newly deployed image
 and Service/Workload aggregation remain separate acceptance gates.
 
+## Host-network router attribution (opt-in)
+
+An OpenShift router that runs with `hostNetwork` connects to its backends from a
+node address, for example the OVN management-port address. The IP index never
+resolves a host-network address, so by default those connections show an
+unknown endpoint next to the backend Pod.
+
+`-attribute-router-observer` (or `WHATAP_ATTRIBUTE_ROUTER_OBSERVER=true`; an
+explicit flag wins) names the router Pod as that endpoint. It is off by default
+and needs `-source=ebpf` with Pod identity. Output is unchanged without it.
+
+- It applies only when the observer, found by container ID, is a `hostNetwork`
+  Pod with the label `ingresscontroller.operator.openshift.io/deployment-ingresscontroller`.
+  Other host-network Pods and host processes without a container stay unknown.
+- The socket side whose raw address is assigned to this node is the router.
+  Loopback never qualifies. A node-local raw address that conntrack translated
+  is a NAT-ed remote and does not qualify either.
+- Exactly one side must qualify. With none, or with both, nothing is attributed.
+  An identity the IP index resolved is never replaced.
+- Only observations whose PID is the socket owner qualify: TCP samples
+  (`connection`) and HTTP/DNS records. TCP state changes (`egress`, `ingress`)
+  usually run in softirq and record whichever process the CPU interrupted, so
+  they are never attributed, even when that process is the router.
+- The agent reads its own network namespace's interface addresses at startup
+  and every 30 seconds. It must run with `hostNetwork` for these to be the
+  node's addresses; otherwise nothing matches and nothing is attributed. A
+  failed read empties the set until the next successful read. An unreadable
+  namespace at startup aborts startup.
+- The attributed endpoint is a copy of the observer identity, including its
+  Workload when the topology summary is on. Both carry `role: ingress-controller`
+  in JSONL. TagCount Pod tags stay `uid`, `namespace` and `name`.
+- HTTP records of such a router name it as the client, so requests a Route
+  forwarded can be counted and timed per backend Workload. Which Route they came
+  through is not in the record: the kernel capture keeps only the HTTP/1
+  request line, not the `Host` header. Match Routes by configuration instead
+  (Route -> Service -> target port -> Workload).
+
+Verified on OKD 4.17 (kernel 5.14.0-554.el9), worker01, 2026-12-03: 120 HTTPS
+requests through an edge Route gave 120 HTTP records and 120 TCP samples from
+`haproxy` with the router as the client. None of the 120 connect events (whose
+recorded process was the agent, prometheus, kubelet, ovnkube or none) was
+attributed, and no attributed side lacked a node-local address.
+
+What it does not cover:
+
+- A backend on a node also running the agent still reports its own server-side
+  row, where the peer is the router node's address. That row stays unresolved,
+  so the same request can appear as `router -> backend` and `node address -> backend`.
+- Routers on nodes without the agent are not attributed.
+- Only the OpenShift router label is recognised. Other host-network ingress
+  controllers are not.
+- A connection that carries no data during capture yields no TCP sample, so it
+  is not attributed.
+
 ## Least-privilege RBAC example (not applied)
 
 The informer needs only core API Pod `list` and `watch` across namespaces. It does

@@ -28,6 +28,7 @@ type bpfRunConfig struct {
 	PodIdentity      bool
 	Kubeconfig       string
 	PodSyncTimeout   time.Duration
+	RouterObserver   bool
 	NodeName         string
 	MaxEvents        int
 	OpenSSLLibraries []string
@@ -77,6 +78,7 @@ func runArgs(args []string, input io.Reader, output io.Writer, open bpfOpener) e
 	podIdentity := flags.Bool("pod-identity", true, "enrich live observations with Pod UIDs using one read-only Pod informer (ebpf only; disable with -pod-identity=false)")
 	kubeconfig := flags.String("kubeconfig", "", "explicit kubeconfig for Pod identity; empty uses in-cluster configuration only")
 	podSyncTimeout := flags.Duration("pod-sync-timeout", 10*time.Second, "Pod informer startup sync and shutdown bound")
+	routerObserver := flags.Bool("attribute-router-observer", false, "name a host-network OpenShift router Pod as the endpoint of its own connections; needs -pod-identity and a host-network agent; overrides WHATAP_ATTRIBUTE_ROUTER_OBSERVER")
 	topologySummary := flags.Bool("topology-summary", false, "opt in to workload relationship TagCount summaries and read-only ReplicaSet/Job informers; overrides WHATAP_TOPOLOGY_SUMMARY")
 	topologyCluster := flags.String("topology-cluster-id", "", "cluster name shared by all observers; defaults to the access key's project code (one WhaTap Kubernetes project monitors one cluster); overrides WHATAP_TOPOLOGY_CLUSTER_ID")
 	topologyWindow := flags.Duration("topology-window", time.Minute, "relationship summary window; does not change the raw flow window; overrides WHATAP_TOPOLOGY_WINDOW")
@@ -91,6 +93,9 @@ func runArgs(args []string, input io.Reader, output io.Writer, open bpfOpener) e
 		return err
 	}
 	if err := applyTopologyEnvironment(flags); err != nil {
+		return err
+	}
+	if err := applyRouterObserverEnvironment(flags); err != nil {
 		return err
 	}
 	if err := validateLogging(*logLevel, *logInterval); err != nil {
@@ -112,6 +117,9 @@ func runArgs(args []string, input io.Reader, output io.Writer, open bpfOpener) e
 	})
 	if !podIdentitySet && *source != "ebpf" {
 		*podIdentity = false
+	}
+	if *routerObserver && (*source != "ebpf" || !*podIdentity) {
+		return errors.New("-attribute-router-observer requires -source=ebpf and -pod-identity")
 	}
 	var topologyConfig *topology.Config
 	if *topologySummary {
@@ -198,7 +206,7 @@ func runArgs(args []string, input io.Reader, output io.Writer, open bpfOpener) e
 			*nodeName = hostname
 		}
 		config := bpfRunConfig{NodeName: *nodeName, MaxEvents: *maxEvents, OpenSSLLibraries: splitNonEmpty(*opensslLibrary), ConntrackEnabled: *conntrackEnabled, ConntrackTTL: *conntrackTTL, ProcessEnabled: *processEnabled, ProcRoot: *procRoot,
-			PodIdentity: *podIdentity, Kubeconfig: *kubeconfig, PodSyncTimeout: *podSyncTimeout,
+			PodIdentity: *podIdentity, Kubeconfig: *kubeconfig, PodSyncTimeout: *podSyncTimeout, RouterObserver: *routerObserver,
 			Events: app.EventOptions{OutputMode: *outputMode, WindowSize: *windowSize, AllowedLateness: *allowedLateness, MaxWindows: *maxWindows, OutputQueueCapacity: *queueCapacity, OutputDrainTimeout: *drainTimeout, Topology: topologyConfig}}
 		if config.MaxEvents < 0 || config.Events.WindowSize <= 0 || config.Events.AllowedLateness < 0 || config.Events.MaxWindows <= 0 || config.Events.OutputQueueCapacity <= 0 || config.Events.OutputDrainTimeout <= 0 {
 			return errors.New("invalid live limits: window, max-windows, output-queue and drain timeout must be positive; max-events and allowed-lateness must be nonnegative")
@@ -235,6 +243,14 @@ func runBPF(ctx context.Context, output io.Writer, open bpfOpener, config bpfRun
 			return startErr
 		}
 		defer func() { err = errors.Join(err, stop()) }()
+		if config.RouterObserver {
+			local, stopLocal, localErr := startHostAddresses(ctx)
+			if localErr != nil {
+				return fmt.Errorf("router observer attribution: %w", localErr)
+			}
+			defer stopLocal()
+			pods.AttributeRouterObserver(local)
+		}
 		config.Events.PodEnricher = pods
 	}
 	reader, err := open(collector.OpenOptions{OpenSSLLibraries: config.OpenSSLLibraries})

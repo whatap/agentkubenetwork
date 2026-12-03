@@ -2,6 +2,10 @@ package flow
 
 import "cmp"
 
+// RoleIngressController marks a host-network ingress router Pod. It is set
+// only while router-observer attribution is enabled (docs/pod-identity.md).
+const RoleIngressController = "ingress-controller"
+
 // Pod is a cache-derived Kubernetes identity, never an IP-based surrogate UID.
 type Pod struct {
 	UID          string `json:"uid"`
@@ -10,6 +14,7 @@ type Pod struct {
 	WorkloadUID  string `json:"workload_uid,omitempty"`
 	WorkloadName string `json:"workload_name,omitempty"`
 	WorkloadKind string `json:"workload_kind,omitempty"`
+	Role         string `json:"role,omitempty"`
 }
 
 func comparePod(a, b *Pod) int {
