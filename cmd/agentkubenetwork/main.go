@@ -78,7 +78,7 @@ func runArgs(args []string, input io.Reader, output io.Writer, open bpfOpener) e
 	podIdentity := flags.Bool("pod-identity", true, "enrich live observations with Pod UIDs using one read-only Pod informer (ebpf only; disable with -pod-identity=false)")
 	kubeconfig := flags.String("kubeconfig", "", "explicit kubeconfig for Pod identity; empty uses in-cluster configuration only")
 	podSyncTimeout := flags.Duration("pod-sync-timeout", 10*time.Second, "Pod informer startup sync and shutdown bound")
-	routerObserver := flags.Bool("attribute-router-observer", false, "name a host-network OpenShift router Pod as the endpoint of its own connections; needs -pod-identity and a host-network agent; overrides WHATAP_ATTRIBUTE_ROUTER_OBSERVER")
+	routerObserver := flags.Bool("attribute-router-observer", false, "name a host-network OpenShift router Pod as the endpoint of its own connections and keep the request host of what it forwards; needs -pod-identity and a host-network agent; overrides WHATAP_ATTRIBUTE_ROUTER_OBSERVER")
 	topologySummary := flags.Bool("topology-summary", false, "opt in to workload relationship TagCount summaries and read-only ReplicaSet/Job informers; overrides WHATAP_TOPOLOGY_SUMMARY")
 	topologyCluster := flags.String("topology-cluster-id", "", "cluster name shared by all observers; defaults to the access key's project code (one WhaTap Kubernetes project monitors one cluster); overrides WHATAP_TOPOLOGY_CLUSTER_ID")
 	topologyWindow := flags.Duration("topology-window", time.Minute, "relationship summary window; does not change the raw flow window; overrides WHATAP_TOPOLOGY_WINDOW")
@@ -253,7 +253,9 @@ func runBPF(ctx context.Context, output io.Writer, open bpfOpener, config bpfRun
 		}
 		config.Events.PodEnricher = pods
 	}
-	reader, err := open(collector.OpenOptions{OpenSSLLibraries: config.OpenSSLLibraries})
+	// Router attribution also widens the HTTP/1 request copy so the Host of
+	// what a router forwards can be kept; nothing else reads those bytes.
+	reader, err := open(collector.OpenOptions{OpenSSLLibraries: config.OpenSSLLibraries, HTTP1RequestHeaders: config.RouterObserver})
 	if err != nil {
 		return err
 	}

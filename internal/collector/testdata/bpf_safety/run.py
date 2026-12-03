@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--case", default="all", choices=["all", "scatter", "identity", "destination"])
+parser.add_argument("--case", default="all", choices=["all", "scatter", "identity", "destination", "http1"])
 parser.add_argument("--source", type=Path)
 args = parser.parse_args()
 here = Path(__file__).resolve().parent
@@ -35,6 +35,9 @@ source = re.sub(r"struct msghdr \{.*?\} __attribute__\(\(preserve_access_index\)
 };""", source, count=1, flags=re.S)
 source = source.replace('#define SEC(name) __attribute__((section(name), used))', '#define SEC(name)')
 source = source.replace('__attribute__((preserve_access_index))', '')
+# The loader sets this read-only global before load; the fixture flips it.
+source = source.replace('volatile const __u8 capture_http1_request_headers = 0;',
+                        'static volatile __u8 capture_http1_request_headers = 0;')
 prefix = """static int host_field_exists(const char *);
 static int host_enum(const char *, int);
 #define __builtin_preserve_access_index(source) (source)

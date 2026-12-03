@@ -162,8 +162,12 @@ func OpenBPF(optionList ...OpenOptions) (EventReader, error) {
 		return nil, fmt.Errorf("remove memlock limit: %w", err)
 	}
 
+	spec, err := networkSpec(options)
+	if err != nil {
+		return nil, err
+	}
 	var objects networkObjects
-	if err := loadNetworkObjects(&objects, nil); err != nil {
+	if err := spec.LoadAndAssign(&objects, nil); err != nil {
 		return nil, fmt.Errorf("load BPF objects: %w", err)
 	}
 

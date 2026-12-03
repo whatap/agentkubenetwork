@@ -86,6 +86,9 @@ func (r *routerReader) Read() (collector.Event, error) {
 }
 func (r *routerReader) Close() error { return nil }
 
+// lastRouterOpenOptions holds what runRouterCapture's run asked the kernel for.
+var lastRouterOpenOptions collector.OpenOptions
+
 func runRouterCapture(t *testing.T, addresses func(context.Context) (podidentity.LocalAddresses, func(), error), extra ...string) (flow.Observation, error) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +121,10 @@ func runRouterCapture(t *testing.T, addresses func(context.Context) (podidentity
 	defer func() { startHostAddresses = previous }()
 	var output bytes.Buffer
 	args := append([]string{"-source=ebpf", "-kubeconfig=" + writeCLIKubeconfig(t, server.URL), "-pod-sync-timeout=1s", "-conntrack=false", "-proc-root=" + proc}, extra...)
-	if err := runArgs(args, strings.NewReader(""), &output, func(collector.OpenOptions) (collector.EventReader, error) { return &routerReader{}, nil }); err != nil {
+	if err := runArgs(args, strings.NewReader(""), &output, func(options collector.OpenOptions) (collector.EventReader, error) {
+		lastRouterOpenOptions = options
+		return &routerReader{}, nil
+	}); err != nil {
 		return flow.Observation{}, err
 	}
 	var o flow.Observation
@@ -155,6 +161,9 @@ func TestCLIAttributesRouterConnectionsOnlyWhenRequested(t *testing.T) {
 	if started != 1 || stopped != 1 {
 		t.Fatalf("host address reader lifecycle: started=%d stopped=%d", started, stopped)
 	}
+	if !lastRouterOpenOptions.HTTP1RequestHeaders {
+		t.Fatal("router attribution did not ask the kernel for HTTP/1 request headers")
+	}
 
 	started, stopped = 0, 0
 	o, err = runRouterCapture(t, local)
@@ -164,6 +173,9 @@ func TestCLIAttributesRouterConnectionsOnlyWhenRequested(t *testing.T) {
 	isRouter := func(p *flow.Pod) bool { return p != nil && p.UID == "router-uid" }
 	if started != 0 || isRouter(o.SourcePod) || isRouter(o.DestinationPod) || o.ObserverPod == nil || o.ObserverPod.UID != "router-uid" || o.ObserverPod.Role != "" {
 		t.Fatalf("default run changed: started=%d source=%+v observer=%+v", started, o.SourcePod, o.ObserverPod)
+	}
+	if lastRouterOpenOptions.HTTP1RequestHeaders {
+		t.Fatal("default run asked the kernel for HTTP/1 request headers")
 	}
 }
 

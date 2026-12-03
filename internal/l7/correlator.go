@@ -59,6 +59,9 @@ type Fragment struct {
 	ObserverPod         *flow.Pod
 }
 
+// Host is the request Host or :authority without its port. It is kept only for
+// requests a host-network ingress router sent to a backend, where it names the
+// Route or Ingress the request came through.
 type Transaction struct {
 	SchemaVersion         string                 `json:"schemaVersion"`
 	ObservedAt            time.Time              `json:"observedAt"`
@@ -68,6 +71,7 @@ type Transaction struct {
 	Source                Source                 `json:"source"`
 	Method                string                 `json:"method"`
 	Path                  string                 `json:"path"`
+	Host                  string                 `json:"host,omitempty"`
 	StatusCode            uint16                 `json:"statusCode"`
 	StreamID              uint32                 `json:"streamId,omitempty"`
 	ResponseLatencyMicros uint64                 `json:"responseLatencyMicros"`
@@ -123,6 +127,7 @@ type pendingHTTP1 struct {
 	startedNS uint64
 	method    string
 	path      string
+	host      string
 	identity  observationIdentity
 }
 
@@ -250,10 +255,15 @@ func (correlator *Correlator) Process(fragment Fragment) []Output {
 		if correlator.trackedConnections() >= correlator.maxTrackedConnections {
 			return append(expired, Output{Drop: newDrop(fragment, ProtocolHTTP1, DropStateCapacity)})
 		}
+		host := ""
+		if RouterClient(fragment.SourcePod) {
+			host = parseHTTP1Host(fragment.Payload)
+		}
 		correlator.http1[key] = pendingHTTP1{
 			startedNS: fragmentTimestampNS(fragment),
 			method:    method,
 			path:      path,
+			host:      host,
 			identity:  identityFrom(fragment),
 		}
 		return expired
@@ -304,6 +314,7 @@ func (correlator *Correlator) Process(fragment Fragment) []Output {
 		Source:                fragment.Source,
 		Method:                pending.method,
 		Path:                  pending.path,
+		Host:                  pending.host,
 		StatusCode:            statusCode,
 		ResponseLatencyMicros: (completedNS - pending.startedNS) / uint64(time.Microsecond),
 		LatencyBoundary:       BoundaryResponseStatus,
@@ -449,7 +460,11 @@ func (correlator *Correlator) processHTTP2(fragment Fragment) ([]Output, bool) {
 				outputs = append(outputs, Output{Drop: newDrop(fragment, ProtocolHTTP2, DropStateCapacity)})
 				continue
 			}
-			correlator.http2[key] = pendingHTTP2{startedNS: block.startedNS, method: method, path: path, identity: block.identity}
+			host := ""
+			if RouterClient(block.identity.sourcePod) {
+				host = http2Authority(block.fields)
+			}
+			correlator.http2[key] = pendingHTTP2{startedNS: block.startedNS, method: method, path: path, host: host, identity: block.identity}
 			continue
 		}
 
@@ -491,6 +506,7 @@ func (correlator *Correlator) processHTTP2(fragment Fragment) ([]Output, bool) {
 			Source:                fragment.Source,
 			Method:                pending.method,
 			Path:                  pending.path,
+			Host:                  pending.host,
 			StatusCode:            status,
 			StreamID:              block.streamID,
 			ResponseLatencyMicros: (completedNS - pending.startedNS) / uint64(time.Microsecond),
@@ -565,6 +581,71 @@ func parseHTTP1Response(payload []byte) (uint16, bool) {
 		return 0, false
 	}
 	return uint16(status), true
+}
+
+// RouterClient reports whether the request-time client is a host-network
+// ingress router (flow.RoleIngressController, set by Pod enrichment only when
+// router-observer attribution is on). Only such requests keep their host.
+func RouterClient(client *flow.Pod) bool {
+	return client != nil && client.UID != "" && client.Role == flow.RoleIngressController
+}
+
+// ValidHost reports whether host is already in the form the correlator emits.
+func ValidHost(host string) bool { return host != "" && normalizeHost(host) == host }
+
+// parseHTTP1Host reads the Host header from the captured request prefix. A
+// header line without its CRLF was cut by the capture limit and is ignored, as
+// is anything after the blank line. A repeated or malformed Host yields "".
+func parseHTTP1Host(payload []byte) string {
+	_, rest, ok := bytes.Cut(payload, []byte("\r\n"))
+	if !ok {
+		return ""
+	}
+	host, found := "", false
+	for {
+		line, after, complete := bytes.Cut(rest, []byte("\r\n"))
+		if !complete || len(line) == 0 {
+			return host
+		}
+		rest = after
+		if len(line) < 5 || line[4] != ':' || !strings.EqualFold(string(line[:4]), "host") {
+			continue
+		}
+		if found {
+			return ""
+		}
+		found = true
+		if host = normalizeHost(string(line[5:])); host == "" {
+			return ""
+		}
+	}
+}
+
+// normalizeHost lowercases a DNS name or IPv4 literal and drops a numeric
+// port and one trailing dot. Anything else, including IPv6 literals, is "".
+func normalizeHost(value string) string {
+	value = strings.Trim(value, " \t")
+	if name, port, found := strings.Cut(value, ":"); found {
+		if len(port) == 0 || len(port) > 5 || strings.Trim(port, "0123456789") != "" {
+			return ""
+		}
+		value = name
+	}
+	value = strings.ToLower(strings.TrimSuffix(value, "."))
+	if len(value) == 0 || len(value) > 253 {
+		return ""
+	}
+	for _, label := range strings.Split(value, ".") {
+		if label == "" || label[0] == '-' || label[len(label)-1] == '-' {
+			return ""
+		}
+		for i := 0; i < len(label); i++ {
+			if c := label[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+				return ""
+			}
+		}
+	}
+	return value
 }
 
 func firstLine(payload []byte) string {

@@ -95,16 +95,24 @@ and needs `-source=ebpf` with Pod identity. Output is unchanged without it.
   Workload when the topology summary is on. Both carry `role: ingress-controller`
   in JSONL. TagCount Pod tags stay `uid`, `namespace` and `name`.
 - HTTP records of such a router name it as the client, so requests a Route
-  forwarded can be counted and timed per backend Workload. Which Route they came
-  through is not in the record: the kernel capture keeps only the HTTP/1
-  request line, not the `Host` header. Match Routes by configuration instead
-  (Route -> Service -> target port -> Workload).
+  forwarded can be counted and timed per backend Workload. They also carry the
+  request host (`host` in JSONL, `http_host` in TagCount): the HTTP/1 `Host`
+  header or HTTP/2 `:authority`, which names the Route or Ingress the request
+  came through. A host is kept only when the client is the router.
+- To read that header, the option makes the kernel keep the first 256 bytes of
+  every HTTP/1 request (request line and leading headers) instead of only the
+  request line. Responses are unchanged. Userspace takes the request line and
+  `Host` from those bytes; nothing else in them is kept or written. Without the
+  option the capture is as before.
 
 Verified on OKD 4.17 (kernel 5.14.0-554.el9), worker01, 2026-12-03: 120 HTTPS
 requests through an edge Route gave 120 HTTP records and 120 TCP samples from
 `haproxy` with the router as the client. None of the 120 connect events (whose
 recorded process was the agent, prometheus, kubelet, ovnkube or none) was
-attributed, and no attributed side lacked a node-local address.
+attributed, and no attributed side lacked a node-local address. With the
+request host capture (same node, same day), all 120 router requests carried the
+Route host, the 79 requests another Pod sent straight to the backend carried
+none, and the JSONL held no other header.
 
 What it does not cover:
 
@@ -116,6 +124,11 @@ What it does not cover:
   controllers are not.
 - A connection that carries no data during capture yields no TCP sample, so it
   is not attributed.
+- A host beyond the first 256 request bytes, cut by that limit, repeated or
+  malformed is omitted; the request is still recorded without it.
+- Routes that share a host and differ only by path are not told apart by the
+  host. Passthrough and re-encrypt Routes reach the backend over TLS, which the
+  kernel capture does not read, so their requests carry no host.
 
 ## Least-privilege RBAC example (not applied)
 

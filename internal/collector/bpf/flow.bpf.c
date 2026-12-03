@@ -472,7 +472,23 @@ static __always_inline int starts_http2_preface(const __u8 *data, __u32 length) 
 }
 
 
+// Set by the loader before the object is loaded; zero unless the agent runs with
+// -attribute-router-observer. When set, an HTTP/1 request keeps its first
+// MAX_PAYLOAD_SIZE bytes (request line and leading headers) so userspace can read
+// the Host header of what a router forwards. Responses, and every request when
+// unset, keep the bound below: the first line if it ends within CLASSIFIER_BYTES,
+// otherwise up to MAX_HTTP1_LINE bytes.
+volatile const __u8 capture_http1_request_headers = 0;
+
+// starts_http1 has accepted data, so it holds at least four bytes. Only a
+// response ("HTTP/1.") starts with "HT"; every accepted request method differs.
+static __always_inline int http1_request(const __u8 *data) {
+	return !(data[0] == 'H' && data[1] == 'T');
+}
+
 static __always_inline __u32 http1_copy_length(const __u8 *data, __u32 total_length) {
+	if (capture_http1_request_headers && http1_request(data))
+		return total_length > MAX_PAYLOAD_SIZE ? MAX_PAYLOAD_SIZE : total_length;
 	__u32 limit = total_length;
 	if (limit > CLASSIFIER_BYTES)
 		limit = CLASSIFIER_BYTES;

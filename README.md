@@ -85,7 +85,8 @@ and informer shutdown. Startup fails rather than capturing with an unsynced cach
 See [identity semantics and least-privilege RBAC](docs/pod-identity.md).
 
 `-attribute-router-observer` (default off) names a host-network OpenShift router
-Pod as the endpoint of its own connections. See [host-network router attribution](docs/pod-identity.md#host-network-router-attribution-opt-in).
+Pod as the endpoint of its own connections and keeps the request host of what it
+forwards. See [host-network router attribution](docs/pod-identity.md#host-network-router-attribution-opt-in).
 
 ### Container image
 

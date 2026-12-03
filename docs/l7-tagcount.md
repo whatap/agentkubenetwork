@@ -9,7 +9,7 @@ second Kubernetes metadata collector or deploy an agent automatically.
 
 | Category | Unit and important fields |
 |---|---|
-| `kube_network_http_v1alpha1` | One observed HTTP transaction: `protocol`, `http_method`, `http_status`, `latency_us`, `transaction_count=1`, original client/server tuple, source and boundary |
+| `kube_network_http_v1alpha1` | One observed HTTP transaction: `protocol`, `http_method`, `http_status`, `latency_us`, `transaction_count=1`, original client/server tuple, source and boundary; `http_host` only on requests a router forwarded (below) |
 | `kube_network_dns_v1alpha1` | One DNS correlation outcome: `query_name`, `query_type`, `outcome`, `response_count`, `transaction_count=1`, observed client/server tuple; `rcode` for observed responses, `latency_us` only for measured query/response pairs |
 | `kube_network_coverage_v1alpha1` | Collector/correlator drops: `source`, `protocol`, `reason`, `reported_count`, `coverage_record_count`; these are **not service request failures** |
 
@@ -56,7 +56,16 @@ Compare records as **multisets**, not sets keyed only by rounded time or tuple.
   same source, protocol, observer and measurement boundary. This does not prove
   population coverage or unique request rate across both sides of a connection.
 - Do not subtract SRTT from HTTP duration to obtain application execution time.
-- URL/path, query string, raw headers/payload, process command and command line
+- `http_host` is present only with `-attribute-router-observer`, and only when
+  the client is a host-network ingress router (see [Pod identity](pod-identity.md)).
+  It is the request `Host` (HTTP/1) or `:authority` (HTTP/2), lowercased, without
+  port or trailing dot: a DNS name or IPv4 literal of at most 253 bytes. A router
+  forwards only requests that match an admitted Route or Ingress, so the value
+  normally repeats a host the Kubernetes agent already sends as configuration;
+  under a wildcard Route it can be any name in that domain. It is omitted when the header
+  is missing, repeated, malformed, or lies beyond the 256 captured bytes; such a
+  request is still exported without it. No other request exports a host.
+- URL/path, query string, other raw headers/payload, process command and command line
   are not exported by the HTTP/DNS pack builders. DNS query names are bounded
   protocol metadata: at most 253 bytes of visible ASCII (bytes 33–126).
   Unsupported captured question names become `parse_failed` with unknown question

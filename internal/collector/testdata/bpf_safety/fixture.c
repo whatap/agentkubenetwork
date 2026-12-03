@@ -206,6 +206,29 @@ static void explicit_destination(void) {
     reset(); msg.msg_name = NULL; msg.msg_namelen = 0; observe_udp_send(&sk, &msg, sizeof(query));
     check(emitted == 1 && captured.destination_port == 53, "connected UDP without explicit destination preserved");
 }
+static long http1_copy(const char *text, size_t length, int headers) {
+    struct trace_event_raw_sys_enter enter = { .args = {19, (unsigned long)text, length} };
+    struct trace_event_raw_sys_exit exit = { .ret = (long)length };
+    reset(); capture_http1_request_headers = headers;
+    segment = (const unsigned char *)text; segment_capacity = length;
+    remember_io(&enter, DIRECTION_SEND);
+    struct sock sk = dns_socket(); remember_socket_context(&sk); finish_io(&exit);
+    capture_http1_request_headers = 0;
+    return emitted == 1 && !invalid_reads && captured.total_length == length ? captured.payload_length : -1;
+}
+static void http1_request_headers(void) {
+    static const char request[] = "GET / HTTP/1.1\r\nHost: shop.example\r\nCookie: a=b\r\n\r\n";
+    static const char head[] = "HEAD / HTTP/1.1\r\nHost: shop.example\r\n\r\n";
+    static const char response[] = "HTTP/1.1 200 OK\r\nSet-Cookie: a=b\r\n\r\n";
+    static char large[400];
+    memset(large, 'a', sizeof(large)); memcpy(large, request, sizeof(request) - 1);
+    check(http1_copy(request, sizeof(request) - 1, 0) == 16, "request keeps only its request line by default");
+    check(http1_copy(request, sizeof(request) - 1, 1) == (long)sizeof(request) - 1 &&
+          !memcmp(captured.payload, request, sizeof(request) - 1), "opted-in request keeps its headers");
+    check(http1_copy(head, sizeof(head) - 1, 1) == (long)sizeof(head) - 1, "HEAD is a request, not a response");
+    check(http1_copy(response, sizeof(response) - 1, 1) == 17, "response keeps only its status line when opted in");
+    check(http1_copy(large, sizeof(large), 1) == MAX_PAYLOAD_SIZE, "opted-in request copy stays bounded");
+}
 int main(int argc, char **argv) {
     bpf_probe_read_user = read_user; bpf_probe_read_kernel = read_kernel;
     bpf_map_lookup_elem = lookup; bpf_map_update_elem = update; bpf_map_delete_elem = delete;
@@ -215,6 +238,7 @@ int main(int argc, char **argv) {
     if (!strcmp(which, "scatter") || !strcmp(which, "all")) { scatter_gather(); iterator_cases(); }
     if (!strcmp(which, "identity") || !strcmp(which, "all")) io_identity();
     if (!strcmp(which, "destination") || !strcmp(which, "all")) explicit_destination();
+    if (!strcmp(which, "http1") || !strcmp(which, "all")) http1_request_headers();
     printf("host production-helper %s: %s (%d failures); NOT Linux kernel execution\n",
            which, failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
