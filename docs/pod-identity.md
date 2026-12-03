@@ -109,7 +109,10 @@ Verified on OKD 4.17 (kernel 5.14.0-554.el9), worker01, 2026-12-03: 120 HTTPS
 requests through an edge Route gave 120 HTTP records and 120 TCP samples from
 `haproxy` with the router as the client. None of the 120 connect events (whose
 recorded process was the agent, prometheus, kubelet, ovnkube or none) was
-attributed, and no attributed side lacked a node-local address.
+attributed, and no attributed side lacked a node-local address. With the
+request host capture (same node, same day), all 120 router requests carried the
+Route host, the 79 requests another Pod sent straight to the backend carried
+none, and the JSONL held no other header.
 
 What it does not cover:
 
