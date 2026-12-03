@@ -596,19 +596,38 @@ func ValidHost(host string) bool { return host != "" && normalizeHost(host) == h
 // parseHTTP1Host reads the Host header from the captured request prefix. A
 // header line without its CRLF was cut by the capture limit and is ignored, as
 // is anything after the blank line. A repeated or malformed Host yields "".
+//
+// Lines end with CRLF only. A peer may also accept a bare LF as a line end, or
+// join a folded line to the header before it, and so see the header block end,
+// a second Host or a longer value where this parser does not. A bare CR or LF,
+// or a folded line, anywhere in the lines read therefore yields "".
 func parseHTTP1Host(payload []byte) string {
-	_, rest, ok := bytes.Cut(payload, []byte("\r\n"))
-	if !ok {
+	requestLine, rest, ok := bytes.Cut(payload, []byte("\r\n"))
+	if !ok || bytes.ContainsAny(requestLine, "\r\n") {
 		return ""
 	}
 	host, found := "", false
 	for {
 		line, after, complete := bytes.Cut(rest, []byte("\r\n"))
-		if !complete || len(line) == 0 {
+		if len(line) == 0 {
+			return host
+		}
+		// A line that starts with a space or tab continues the previous
+		// header (obs-fold), so the value read so far may not be the whole one.
+		if bytes.ContainsAny(line, "\r\n") || (len(line) > 0 && (line[0] == ' ' || line[0] == '\t')) {
+			return ""
+		}
+		isHost := len(line) >= 5 && line[4] == ':' && strings.EqualFold(string(line[:4]), "host")
+		if !complete {
+			// The capture limit cut this line. A second Host that is already
+			// visible still counts as a repeat.
+			if isHost && found {
+				return ""
+			}
 			return host
 		}
 		rest = after
-		if len(line) < 5 || line[4] != ':' || !strings.EqualFold(string(line[:4]), "host") {
+		if !isHost {
 			continue
 		}
 		if found {

@@ -64,7 +64,10 @@ Compare records as **multisets**, not sets keyed only by rounded time or tuple.
   normally repeats a host the Kubernetes agent already sends as configuration;
   under a wildcard Route it can be any name in that domain. It is omitted when the header
   is missing, repeated, malformed, or lies beyond the 256 captured bytes; such a
-  request is still exported without it. No other request exports a host.
+  request is still exported without it. It is also omitted when the lines read
+  hold a bare CR or LF or a folded (continuation) line, because a reader that
+  accepts those can see another host in the same bytes. No other request
+  exports a host.
 - URL/path, query string, other raw headers/payload, process command and command line
   are not exported by the HTTP/DNS pack builders. DNS query names are bounded
   protocol metadata: at most 253 bytes of visible ASCII (bytes 33–126).
