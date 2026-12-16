@@ -12,7 +12,7 @@ eBPF → Observation → 완료된 flow.Window
                            → WhaTap TCP 세션 → 수집 서버
 ```
 
-L7/DNS/coverage도 기존 타입 그대로 별도 TagCount category로 전송하며, `-stdout=jsonl`일 때 진단 JSONL도 출력한다. [L7 TagCount](l7-tagcount.md)에 필드·지연 경계·기존 Kubernetes 데이터 연결 계약을 정리했다. 직접 전송은 `-source=ebpf`와 `-output-mode=windows` 또는 `both`에서만 지원한다. `stdin`의 EOF 기반 배치 동작과 L4 전용 Java 브리지는 변경하지 않는다. 직접 전송과 기존 Java 브리지 전송을 같은 창에 동시에 사용하면 중복 전송될 수 있다.
+노드마다 분당 하나의 에이전트 heartbeat(`kube_network_agent_v1alpha1`: 빌드 버전, 기능 사용 여부, 누적 전송 카운터)도 함께 보낸다. [에이전트 버전과 heartbeat](agent-heartbeat.md)를 참고한다. L7/DNS/coverage도 기존 타입 그대로 별도 TagCount category로 전송하며, `-stdout=jsonl`일 때 진단 JSONL도 출력한다. [L7 TagCount](l7-tagcount.md)에 필드·지연 경계·기존 Kubernetes 데이터 연결 계약을 정리했다. 직접 전송은 `-source=ebpf`와 `-output-mode=windows` 또는 `both`에서만 지원한다. `stdin`의 EOF 기반 배치 동작과 L4 전용 Java 브리지는 변경하지 않는다. 직접 전송과 기존 Java 브리지 전송을 같은 창에 동시에 사용하면 중복 전송될 수 있다.
 
 ## 설정
 
