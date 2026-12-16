@@ -51,6 +51,7 @@ func run() error {
 }
 
 func runArgs(args []string, input io.Reader, output io.Writer, open bpfOpener) error {
+	startedAt := time.Now()
 	flags := flag.NewFlagSet("agentkubenetwork", flag.ContinueOnError)
 	source := flags.String("source", "stdin", "observation source: stdin (batch) or ebpf (live)")
 	windowSize := flags.Duration("window", 5*time.Second, "flow aggregation window")
@@ -224,7 +225,8 @@ func runArgs(args []string, input io.Reader, output io.Writer, open bpfOpener) e
 			return err
 		}
 		if *exportMode == "tagcount" {
-			return runTagCount(ctx, output, stderr, open, config, tagcountRunOptions{ConfigPath: *whatapConfig, QueueCapacity: *tagcountQueue, Timeout: *tagcountTimeout, DrainTimeout: *tagcountDrain, LogLevel: *logLevel, LogInterval: *logInterval})
+			return runTagCount(ctx, output, stderr, open, config, tagcountRunOptions{ConfigPath: *whatapConfig, QueueCapacity: *tagcountQueue, Timeout: *tagcountTimeout, DrainTimeout: *tagcountDrain, LogLevel: *logLevel, LogInterval: *logInterval,
+				Version: version, StartedAt: startedAt, HeartbeatInterval: heartbeatInterval})
 		}
 		return runBPF(ctx, output, open, config)
 	default:

@@ -8,6 +8,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/whatap/agentkubenetwork/internal/collector"
 	"github.com/whatap/agentkubenetwork/internal/tagcount"
 	"github.com/whatap/agentkubenetwork/internal/whatap"
 )
@@ -19,6 +20,11 @@ type tagcountRunOptions struct {
 	DrainTimeout  time.Duration
 	LogLevel      string
 	LogInterval   time.Duration
+	// Heartbeat identity and cadence. Zero values mean the build version,
+	// the time runTagCount starts and heartbeatInterval.
+	Version           string
+	StartedAt         time.Time
+	HeartbeatInterval time.Duration
 }
 
 func runTagCount(ctx context.Context, output, diagnostics io.Writer, open bpfOpener, config bpfRunConfig, options tagcountRunOptions) (retErr error) {
@@ -40,9 +46,24 @@ func runTagCount(ctx context.Context, output, diagnostics io.Writer, open bpfOpe
 	if err := validateLogging(options.LogLevel, options.LogInterval); err != nil {
 		return err
 	}
+	if options.Version == "" {
+		options.Version = version
+	}
+	if options.StartedAt.IsZero() {
+		options.StartedAt = time.Now()
+	}
+	if options.HeartbeatInterval == 0 {
+		options.HeartbeatInterval = heartbeatInterval
+	}
+	if options.HeartbeatInterval < 0 {
+		return errors.New("heartbeat interval must be positive")
+	}
 	var exporter *tagcount.Exporter
 	stopReporter := func() error { return nil }
+	stopHeartbeat := func() {}
 	defer func() {
+		// Stop heartbeats before the final drain so none is queued after it.
+		stopHeartbeat()
 		retErr = finalizeTagCount(exporter, stopReporter, diagnostics, retErr)
 	}()
 	transport, err := tagcount.LoadConfig(options.ConfigPath, config.NodeName, options.Timeout)
@@ -53,15 +74,36 @@ func runTagCount(ctx context.Context, output, diagnostics io.Writer, open bpfOpe
 	if err != nil {
 		return fmt.Errorf("configure direct TagCount transport: %w", err)
 	}
-	pcode, _ := sender.Identity()
+	pcode, oid := sender.Identity()
 	config.Events.Topology = defaultTopologyClusterID(config.Events.Topology, pcode)
+	heartbeat := tagcount.AgentHeartbeat{NodeName: config.NodeName, Version: options.Version, StartedAt: options.StartedAt,
+		TopologySummary: config.Events.Topology != nil, RouterObserver: config.RouterObserver, PodIdentity: config.PodIdentity}
+	if config.Events.Topology != nil {
+		heartbeat.ClusterID = config.Events.Topology.ClusterID
+	}
+	// Reject an unusable version or identity before attaching, not a minute in.
+	probe := heartbeat
+	probe.Now = probe.StartedAt
+	if _, err := tagcount.PackForAgentHeartbeat(probe, pcode, oid); err != nil {
+		return errors.Join(fmt.Errorf("agent heartbeat: %w", err), sender.Close())
+	}
 	exporter, err = tagcount.NewExporter(sender, tagcount.ExporterConfig{NodeName: config.NodeName, QueueCapacity: options.QueueCapacity, DrainTimeout: options.DrainTimeout})
 	if err != nil {
 		return errors.Join(err, sender.Close())
 	}
 	stopReporter = startTagCountReporter(ctx, diagnostics, exporter.Snapshot, options.LogLevel, options.LogInterval)
 	config.Events.WindowExporter = exporter
-	return runBPF(ctx, output, open, config)
+	// The first heartbeat follows a successful attach, so a node whose
+	// collector cannot attach (or whose Pod informer cannot sync) is never
+	// reported as running. It is still queued before the first window.
+	attach := func(openOptions collector.OpenOptions) (collector.EventReader, error) {
+		reader, err := open(openOptions)
+		if err == nil {
+			stopHeartbeat = startAgentHeartbeat(ctx, exporter, heartbeat, options.HeartbeatInterval)
+		}
+		return reader, err
+	}
+	return runBPF(ctx, output, attach, config)
 }
 
 func finalizeTagCount(exporter *tagcount.Exporter, stopReporter func() error, diagnostics io.Writer, retErr error) error {

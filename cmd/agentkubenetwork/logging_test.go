@@ -10,7 +10,7 @@ import (
 )
 
 func TestCLIStdoutSelection(t *testing.T) {
-	setTagCountTestConfig(t)
+	startCLITestCollector(t, setTagCountTestConfig(t))
 	for _, export := range []string{"none", "tagcount"} {
 		for _, mode := range []string{"raw", "windows", "both"} {
 			if export == "tagcount" && mode == "raw" {

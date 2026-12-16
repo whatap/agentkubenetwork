@@ -37,7 +37,7 @@ func TestCLIStdoutEnvironment(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clearLoggingEnvironment(t)
-			setTagCountTestConfig(t)
+			startCLITestCollector(t, setTagCountTestConfig(t))
 			t.Setenv("WHATAP_STDOUT", tc.stdout)
 			t.Setenv("WHATAP_LOG_LEVEL", "debug")
 			t.Setenv("WHATAP_LOG_INTERVAL", "0")

@@ -10,6 +10,7 @@ import (
 
 	"github.com/whatap/agentkubenetwork/internal/app"
 	"github.com/whatap/agentkubenetwork/internal/collector"
+	"github.com/whatap/agentkubenetwork/internal/tagcount"
 	"github.com/whatap/agentkubenetwork/internal/topology"
 )
 
@@ -45,7 +46,7 @@ func TestDefaultTopologyClusterIDUsesTheProjectCodeOnlyWhenUnset(t *testing.T) {
 }
 
 func TestTagCountRunDefaultsTopologyClusterIDToTheLicenseProjectCode(t *testing.T) {
-	setTagCountTestConfig(t)
+	collected := startCLITestCollector(t, setTagCountTestConfig(t))
 	var summary bytes.Buffer
 	unset := &topology.Config{WindowSize: time.Minute, MaxEntries: 16}
 	config := bpfRunConfig{NodeName: "node", Events: app.EventOptions{OutputMode: "windows", WindowSize: 5 * time.Second,
@@ -53,7 +54,7 @@ func TestTagCountRunDefaultsTopologyClusterIDToTheLicenseProjectCode(t *testing.
 	reader := &noEventReader{}
 	// topology.New rejects an empty cluster ID, so this run only starts if the
 	// license project code was filled in before the pipeline was built. With no
-	// events nothing is sent, so the fake collector never has to answer.
+	// events the only record is the heartbeat, which names the same cluster.
 	err := runTagCount(context.Background(), io.Discard, &summary, func(collector.OpenOptions) (collector.EventReader, error) {
 		return reader, nil
 	}, config, tagcountRunOptions{QueueCapacity: 4, Timeout: time.Second, DrainTimeout: time.Second})
@@ -65,6 +66,10 @@ func TestTagCountRunDefaultsTopologyClusterIDToTheLicenseProjectCode(t *testing.
 	}
 	if unset.ClusterID != "" {
 		t.Fatal("caller configuration was mutated")
+	}
+	packets := collected()
+	if len(packets) != 1 || packets[0].Category != tagcount.AgentCategory || packets[0].Tags.GetString("cluster_id") != "123" || packets[0].Data.GetLong("topology_summary") != 1 {
+		t.Fatalf("heartbeat does not name the defaulted topology cluster: %d packets", len(packets))
 	}
 }
 
