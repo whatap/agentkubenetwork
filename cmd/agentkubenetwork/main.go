@@ -83,8 +83,14 @@ func runArgs(args []string, input io.Reader, output io.Writer, open bpfOpener) e
 	topologyCluster := flags.String("topology-cluster-id", "", "cluster name shared by all observers; defaults to the access key's project code (one WhaTap Kubernetes project monitors one cluster); overrides WHATAP_TOPOLOGY_CLUSTER_ID")
 	topologyWindow := flags.Duration("topology-window", time.Minute, "relationship summary window; does not change the raw flow window; overrides WHATAP_TOPOLOGY_WINDOW")
 	topologyMaxEntries := flags.Int("topology-max-entries", 4096, "maximum active relationship/window entries, and of summaries waiting for the TagCount queue (1..65536); exceeding either fails explicitly; overrides WHATAP_TOPOLOGY_MAX_ENTRIES")
+	showVersion := flags.Bool("version", false, "print the build version to stdout and exit")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	// Answer before any other validation so a misconfigured environment
+	// cannot hide which build is installed.
+	if *showVersion {
+		return writeVersion(output)
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected positional arguments: %v", flags.Args())
@@ -214,8 +220,11 @@ func runArgs(args []string, input io.Reader, output io.Writer, open bpfOpener) e
 		if config.Events.OutputMode != "raw" && config.Events.OutputMode != "windows" && config.Events.OutputMode != "both" {
 			return fmt.Errorf("unsupported output mode %q", config.Events.OutputMode)
 		}
+		if err := writeStartupLine(stderr, *logLevel); err != nil {
+			return err
+		}
 		if *exportMode == "tagcount" {
-			return runTagCount(ctx, output, os.Stderr, open, config, tagcountRunOptions{ConfigPath: *whatapConfig, QueueCapacity: *tagcountQueue, Timeout: *tagcountTimeout, DrainTimeout: *tagcountDrain, LogLevel: *logLevel, LogInterval: *logInterval})
+			return runTagCount(ctx, output, stderr, open, config, tagcountRunOptions{ConfigPath: *whatapConfig, QueueCapacity: *tagcountQueue, Timeout: *tagcountTimeout, DrainTimeout: *tagcountDrain, LogLevel: *logLevel, LogInterval: *logInterval})
 		}
 		return runBPF(ctx, output, open, config)
 	default:
