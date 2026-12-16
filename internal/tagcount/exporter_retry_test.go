@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -19,19 +20,37 @@ func noConnection() error {
 	return fmt.Errorf("%w: %w", whatap.ErrNoConnection, syscall.ECONNREFUSED)
 }
 
-// refusingSender refuses `refusals` times, then writes. It records the time and
-// pack of every call.
-func refusingSender(refusals int) (*exporterTestSender, *[]time.Time, *[]*pack.TagCountPack) {
-	var at []time.Time
-	var sent []*pack.TagCountPack
+// sendRecorder keeps the time and pack of every Send call. The worker writes
+// it while the test reads it, so it is locked.
+type sendRecorder struct {
+	mu   sync.Mutex
+	at   []time.Time
+	sent []*pack.TagCountPack
+}
+
+func (r *sendRecorder) record(p *pack.TagCountPack) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.at, r.sent = append(r.at, time.Now()), append(r.sent, p)
+	return len(r.at)
+}
+
+func (r *sendRecorder) calls() ([]time.Time, []*pack.TagCountPack) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.at), slices.Clone(r.sent)
+}
+
+// refusingSender refuses `refusals` times, then writes.
+func refusingSender(refusals int) (*exporterTestSender, *sendRecorder) {
+	r := &sendRecorder{}
 	sender := &exporterTestSender{closed: make(chan struct{}), send: func(_ context.Context, p *pack.TagCountPack) error {
-		at, sent = append(at, time.Now()), append(sent, p)
-		if len(at) <= refusals {
+		if r.record(p) <= refusals {
 			return noConnection()
 		}
 		return nil
 	}}
-	return sender, &at, &sent
+	return sender, r
 }
 
 func gaps(at []time.Time) []time.Duration {
@@ -45,7 +64,7 @@ func gaps(at []time.Time) []time.Duration {
 func TestExporterRetriesSamePackUntilCollectorAccepts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const refusals = 5
-		sender, at, sent := refusingSender(refusals)
+		sender, recorder := refusingSender(refusals)
 		exporter, err := NewExporter(sender, ExporterConfig{NodeName: "node", QueueCapacity: 2, DrainTimeout: time.Second})
 		if err != nil {
 			t.Fatal(err)
@@ -77,23 +96,24 @@ func TestExporterRetriesSamePackUntilCollectorAccepts(t *testing.T) {
 		if s.Written != 3 || s.Retries != refusals || s.Failed != 0 || s.Pending != 0 || s.Dropped != 1 {
 			t.Fatalf("retry accounting: %+v", s)
 		}
-		if len(*sent) != refusals+3 {
-			t.Fatalf("send calls = %d", len(*sent))
+		at, sent := recorder.calls()
+		if len(sent) != refusals+3 {
+			t.Fatalf("send calls = %d", len(sent))
 		}
 		for i := 1; i <= refusals; i++ {
-			if (*sent)[i] != (*sent)[0] {
+			if sent[i] != sent[0] {
 				t.Fatalf("retry %d sent a different pack", i)
 			}
 		}
-		if (*sent)[refusals+1] == (*sent)[0] || (*sent)[refusals+2] == (*sent)[0] {
+		if sent[refusals+1] == sent[0] || sent[refusals+2] == sent[0] {
 			t.Fatal("refused pack was written more than once")
 		}
 		want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second}
-		if got := gaps(*at)[:refusals]; !slices.Equal(got, want) {
+		if got := gaps(at)[:refusals]; !slices.Equal(got, want) {
 			t.Fatalf("backoff = %v, want %v", got, want)
 		}
 		// The backoff restarts for the next pack.
-		if got := gaps(*at)[refusals:]; !slices.Equal(got, []time.Duration{0, 0}) {
+		if got := gaps(at)[refusals:]; !slices.Equal(got, []time.Duration{0, 0}) {
 			t.Fatalf("later packs waited: %v", got)
 		}
 		if err := exporter.Close(); !errors.Is(err, ErrQueueLoss) {
@@ -105,7 +125,7 @@ func TestExporterRetriesSamePackUntilCollectorAccepts(t *testing.T) {
 func TestExporterRetryBackoffIsCapped(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const refusals = 9
-		sender, at, _ := refusingSender(refusals)
+		sender, recorder := refusingSender(refusals)
 		exporter, err := NewExporter(sender, ExporterConfig{NodeName: "node", QueueCapacity: 1, DrainTimeout: time.Second})
 		if err != nil {
 			t.Fatal(err)
@@ -119,8 +139,8 @@ func TestExporterRetryBackoffIsCapped(t *testing.T) {
 		for i := range want {
 			want[i] *= time.Second
 		}
-		if got := gaps(*at); !slices.Equal(got, want) {
-			t.Fatalf("backoff = %v, want %v", got, want)
+		if at, _ := recorder.calls(); !slices.Equal(gaps(at), want) {
+			t.Fatalf("backoff = %v, want %v", gaps(at), want)
 		}
 		if err := exporter.Close(); err != nil {
 			t.Fatal(err)
@@ -202,7 +222,7 @@ func TestExporterTerminalErrorsStillStopWithoutRetry(t *testing.T) {
 
 func TestExporterCloseDuringRetryBackoffIsBoundedByDrainTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		sender, at, _ := refusingSender(1 << 30)
+		sender, recorder := refusingSender(1 << 30)
 		exporter, err := NewExporter(sender, ExporterConfig{NodeName: "node", QueueCapacity: 2, DrainTimeout: 5 * time.Second})
 		if err != nil {
 			t.Fatal(err)
@@ -214,7 +234,8 @@ func TestExporterCloseDuringRetryBackoffIsBoundedByDrainTimeout(t *testing.T) {
 		}
 		time.Sleep(40 * time.Second) // in a 30s backoff wait
 		synctest.Wait()
-		calls := len(*at)
+		before, _ := recorder.calls()
+		calls := len(before)
 		started := time.Now()
 		err = exporter.Close()
 		if !errors.Is(err, ErrDrainTimeout) {
@@ -234,8 +255,8 @@ func TestExporterCloseDuringRetryBackoffIsBoundedByDrainTimeout(t *testing.T) {
 		default:
 			t.Fatal("sender was not closed")
 		}
-		if len(*at) != calls {
-			t.Fatalf("sent after cancellation: %d -> %d", calls, len(*at))
+		if after, _ := recorder.calls(); len(after) != calls {
+			t.Fatalf("sent after cancellation: %d -> %d", calls, len(after))
 		}
 		if s := exporter.Snapshot(); s.Pending != 2 || s.Failed != 0 || s.Written != 0 || s.Retries != uint64(calls) {
 			t.Fatalf("unwritten packs must stay pending: %+v", s)
@@ -245,7 +266,7 @@ func TestExporterCloseDuringRetryBackoffIsBoundedByDrainTimeout(t *testing.T) {
 
 func TestExporterDrainDeliversAfterCollectorReturns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		sender, _, _ := refusingSender(3) // 1s+2s+4s of backoff
+		sender, _ := refusingSender(3) // 1s+2s+4s of backoff
 		exporter, err := NewExporter(sender, ExporterConfig{NodeName: "node", QueueCapacity: 2, DrainTimeout: 10 * time.Second})
 		if err != nil {
 			t.Fatal(err)
