@@ -8,7 +8,6 @@ import (
 	"io"
 	"time"
 
-	"github.com/whatap/agentkubenetwork/internal/collector"
 	"github.com/whatap/agentkubenetwork/internal/tagcount"
 	"github.com/whatap/agentkubenetwork/internal/whatap"
 )
@@ -93,17 +92,12 @@ func runTagCount(ctx context.Context, output, diagnostics io.Writer, open bpfOpe
 	}
 	stopReporter = startTagCountReporter(ctx, diagnostics, exporter.Snapshot, options.LogLevel, options.LogInterval)
 	config.Events.WindowExporter = exporter
-	// The first heartbeat follows a successful attach, so a node whose
-	// collector cannot attach (or whose Pod informer cannot sync) is never
-	// reported as running. It is still queued before the first window.
-	attach := func(openOptions collector.OpenOptions) (collector.EventReader, error) {
-		reader, err := open(openOptions)
-		if err == nil {
-			stopHeartbeat = startAgentHeartbeat(ctx, exporter, heartbeat, options.HeartbeatInterval)
-		}
-		return reader, err
+	// Attach alone does not guarantee a valid pipeline. Queue the first
+	// heartbeat only after startup succeeds and before the first read.
+	config.Events.OnReady = func() {
+		stopHeartbeat = startAgentHeartbeat(ctx, exporter, heartbeat, options.HeartbeatInterval)
 	}
-	return runBPF(ctx, output, attach, config)
+	return runBPF(ctx, output, open, config)
 }
 
 func finalizeTagCount(exporter *tagcount.Exporter, stopReporter func() error, diagnostics io.Writer, retErr error) error {

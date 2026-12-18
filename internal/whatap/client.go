@@ -26,10 +26,13 @@ var ErrAmbiguousDelivery = errors.New("whatap: ambiguous delivery")
 // ErrClosed is returned by Send after the terminal Close operation.
 var ErrClosed = errors.New("whatap: client closed")
 
-// ErrNoConnection means no configured collector accepted a connection and key
-// exchange before the request deadline, so no data frame was written. Unlike
-// ErrAmbiguousDelivery, the same pack may be sent again later.
+// ErrNoConnection marks a transport failure before any data-frame write.
+// The same pack may be sent again later.
 var ErrNoConnection = errors.New("whatap: no collector connection")
+
+// ErrHandshakeRejected means a complete header or key reply failed validation.
+// Unlike ErrNoConnection, it does not warrant automatically retrying the pack.
+var ErrHandshakeRejected = errors.New("whatap: handshake rejected")
 
 // Config contains explicit, prevalidated collector settings. Timeout must be
 // positive; callers supply defaults. Servers must include numeric TCP ports.
@@ -223,7 +226,7 @@ func (c *Client) Send(parent context.Context, p *pack.TagCountPack) error {
 			return fmt.Errorf("%w: %w", ErrAmbiguousDelivery, err)
 		}
 	}
-	var lastErr error
+	var lastErr, rejection error
 	for i, server := range c.servers {
 		if c.operationError(ctx) != nil {
 			break
@@ -234,6 +237,9 @@ func (c *Client) Send(parent context.Context, p *pack.TagCountPack) error {
 		cancelAttempt()
 		if err != nil {
 			lastErr = fmt.Errorf("whatap: connect server %d: %w", i, err)
+			if errors.Is(err, ErrHandshakeRejected) {
+				rejection = lastErr
+			}
 			continue
 		}
 		attempted, err := c.sendFrame(ctx, s, body)
@@ -246,13 +252,17 @@ func (c *Client) Send(parent context.Context, p *pack.TagCountPack) error {
 		}
 		lastErr = err
 	}
-	if err := c.operationError(ctx); err != nil {
-		// Only this request's own timeout expired while connecting: no data
-		// frame was written. Closing and caller cancellation stay terminal.
-		if errors.Is(err, context.DeadlineExceeded) && parent.Err() == nil {
-			return fmt.Errorf("%w: %w", ErrNoConnection, errors.Join(err, lastErr))
-		}
+	// Close and the caller's deadline or cancellation take precedence. A
+	// later transport failure or our own timeout cannot undo a rejection.
+	requestErr := c.operationError(ctx)
+	if err := c.operationError(parent); err != nil {
 		return err
+	}
+	if rejection != nil {
+		return rejection
+	}
+	if requestErr != nil {
+		lastErr = errors.Join(requestErr, lastErr)
 	}
 	return fmt.Errorf("%w: %w", ErrNoConnection, lastErr)
 }
@@ -350,7 +360,8 @@ func (c *Client) connect(ctx context.Context, server string) (_ *session, err er
 	}
 	s.transferKey, s.block, err = c.handshake(conn)
 	stop()
-	if ctxErr := c.operationError(ctx); ctxErr != nil {
+	// Keep a definitive reply even if the attempt budget expired during validation.
+	if ctxErr := c.operationError(ctx); ctxErr != nil && !errors.Is(err, ErrHandshakeRejected) {
 		return nil, ctxErr
 	}
 	if err != nil {

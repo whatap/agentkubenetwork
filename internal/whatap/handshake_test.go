@@ -106,10 +106,87 @@ func TestRejectMalformedHandshake(t *testing.T) {
 			if errors.Is(err, context.DeadlineExceeded) {
 				t.Fatal("malformed handshake was not rejected before its deadline")
 			}
+			// Only an interrupted read may be retried. A complete invalid
+			// header or key reply is a protocol error, not a network outage.
+			interrupted := name == "truncated header" || name == "truncated body" || name == "missing body"
+			if errors.Is(err, ErrNoConnection) != interrupted {
+				t.Errorf("wrong handshake retry classification: retryable=%t, want %t", errors.Is(err, ErrNoConnection), interrupted)
+			}
+			wantRejected := !interrupted
+			if errors.Is(err, ErrHandshakeRejected) != wantRejected {
+				t.Errorf("wrong protocol rejection classification: want rejection=%t", wantRejected)
+			}
 			if strings.Contains(err.Error(), cfg.AccessKey) || strings.Contains(err.Error(), "SYNTHETIC_COLLECTOR_ERROR_DO_NOT_ECHO") {
 				t.Fatal("handshake error leaked credentials or remote error contents")
 			}
 			collector.wait(t)
+		})
+	}
+}
+
+// A later network failure must not turn an earlier protocol rejection into
+// an endlessly retried outage. Caller cancellation still takes precedence.
+func TestFailoverRetainsRejectedHandshake(t *testing.T) {
+	for _, next := range []string{"refused", "request timeout", "caller deadline", "caller cancelled", "client closed"} {
+		t.Run(next, func(t *testing.T) {
+			cfg := testConfig()
+			bad := startCollector(t, func(conn net.Conn) error {
+				if err := collectorHello(conn, cfg); err != nil {
+					return err
+				}
+				reply := collectorFrame(3, 0xff, testPcode+1, hash.HashStr(cfg.ObjectName), 0, make([]byte, 16))
+				if _, err := conn.Write(reply[:22]); err != nil {
+					return err
+				}
+				return collectorEOF(conn)
+			})
+			clientCfg := cfg
+			clientCfg.Servers = []string{bad.address(), "127.0.0.1:1"}
+			if next == "request timeout" {
+				clientCfg.Timeout = 400 * time.Millisecond
+			}
+			c := testClient(t, clientCfg)
+			callerTimeout := 3 * time.Second
+			if next == "caller deadline" {
+				callerTimeout = 400 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), callerTimeout)
+			defer cancel()
+			dial := c.dialContext
+			var dials int
+			c.dialContext = func(attempt context.Context, network, addr string) (net.Conn, error) {
+				dials++
+				if addr == bad.address() {
+					return dial(attempt, network, addr)
+				}
+				switch next {
+				case "request timeout", "caller deadline":
+					<-attempt.Done()
+					return nil, attempt.Err()
+				case "caller cancelled":
+					cancel()
+				case "client closed":
+					_ = c.Close()
+				}
+				return nil, errors.New("synthetic connection refusal")
+			}
+			err := c.Send(ctx, testPack(1))
+			bad.wait(t)
+			if dials != 2 || err == nil || errors.Is(err, ErrNoConnection) || errors.Is(err, ErrAmbiguousDelivery) {
+				t.Fatalf("rejected handshake lost during failover: attempts=%d err=%v", dials, err)
+			}
+			want := ErrHandshakeRejected
+			switch next {
+			case "caller deadline":
+				want = context.DeadlineExceeded
+			case "caller cancelled":
+				want = context.Canceled
+			case "client closed":
+				want = ErrClosed
+			}
+			if !errors.Is(err, want) || errors.Is(err, ErrHandshakeRejected) != (want == ErrHandshakeRejected) {
+				t.Fatalf("wrong failover outcome: got %v, want %v", err, want)
+			}
 		})
 	}
 }

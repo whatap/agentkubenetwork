@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 
@@ -106,10 +107,10 @@ func (c *Client) handshake(conn net.Conn) (int32, cipher.Block, error) {
 	}
 	h := parseHeader(&raw)
 	if !h.validIdentity(c.pcode, c.oid) || h.code != codeKeyReset {
-		return 0, nil, errors.New("whatap: invalid handshake header")
+		return 0, nil, fmt.Errorf("%w: invalid header", ErrHandshakeRejected)
 	}
 	if h.size <= 0 || h.size > maxHandshakeBody || h.size%aes.BlockSize != 0 {
-		return 0, nil, errors.New("whatap: invalid handshake body length")
+		return 0, nil, fmt.Errorf("%w: invalid body length", ErrHandshakeRejected)
 	}
 	body := make([]byte, int(h.size))
 	if _, err := io.ReadFull(conn, body); err != nil {
@@ -117,12 +118,12 @@ func (c *Client) handshake(conn net.Conn) (int32, cipher.Block, error) {
 	}
 	transferKey, block, err := c.decodeKeyReply(body)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, fmt.Errorf("%w: invalid key reply", ErrHandshakeRejected)
 	}
 	// Legacy replies leave the header key empty; live proxies also echo the
 	// issued key. Accept that echo only when it matches the decrypted body.
 	if h.transferKey != 0 && h.transferKey != transferKey {
-		return 0, nil, errors.New("whatap: key reply header/session mismatch")
+		return 0, nil, fmt.Errorf("%w: key reply header/session mismatch", ErrHandshakeRejected)
 	}
 	return transferKey, block, nil
 }

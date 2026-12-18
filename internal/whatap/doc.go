@@ -8,8 +8,11 @@
 // and serializes concurrent calls. A successful Send means only that the TCP
 // write completed, not that the collector acknowledged or stored the window.
 // Never automatically retry ErrAmbiguousDelivery; doing so can duplicate data.
-// ErrNoConnection means no data frame was written, so the same pack may be
-// sent again once a collector accepts connections.
+// ErrNoConnection permits a later retry after transport failures, including
+// incomplete handshake reads. If no alternate succeeds before a data write,
+// an invalid handshake header or key reply yields ErrHandshakeRejected even
+// if a later connection fails or the request times out. Caller cancellation,
+// caller deadlines and Close take precedence.
 //
 // Each Send has one overall timeout, including waiting for another Send.
 // Connection attempts share the remaining time across configured servers.
