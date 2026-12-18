@@ -9,7 +9,7 @@
 
 ## Heartbeat category
 
-`-export=tagcount`일 때만 노드(관측 프로세스)마다 `kube_network_agent_v1alpha1` TagCountPack을 보낸다. 서비스 맵 화면은 이 행으로 "에이전트가 데이터를 보내고 있는지"와 버전을 판단한다.
+`-export=tagcount`를 켜면 각 노드의 에이전트가 1분마다 `kube_network_agent_v1alpha1` 레코드를 보낸다. 이 레코드로 최근 보고 시각과 당시 버전을 확인할 수 있다. 지금도 수집기와 연결돼 있거나 트래픽을 정상적으로 수집한다는 뜻은 아니다.
 
 | 항목 | 값 |
 |---|---|
@@ -22,19 +22,19 @@
 | field `started_at_ms` | 프로세스 시작 시각(ms) |
 | field `uptime_ms` | 생성 시각 − 시작 시각(ms) |
 | field `topology_summary`, `router_observer`, `pod_identity` | 기능 사용 여부 0/1 |
-| field `queued`, `written`, `failed`, `dropped`, `pending` | 프로세스 시작 이후 누적 exporter 카운터(heartbeat 생성 직전 값) |
+| field `queued`, `written`, `failed`, `dropped`, `pending` | 이 보고를 큐에 넣기 직전의 전송 통계. `pending`은 아직 쓰기 결과가 정해지지 않은 건수이고 나머지는 시작 이후 누적 건수다. |
 | field `heartbeat_record_count` | 항상 1 |
 
 PID, 명령행, payload, IP는 넣지 않는다. 행 수는 엣지·Pod·요청 수와 무관하게 노드당 분당 하나로 제한된다.
 
 ## 전송 시점
 
-- **첫 heartbeat는 수집기(eBPF) attach가 성공한 직후**에 큐에 넣는다. 이때 이미 종료 요청으로 context가 취소되었으면 보내지 않는다. exporter 생성 직후가 아니다. attach나 Pod informer 동기화에 실패해 재시작을 반복하는 Pod가 "전송 중"으로 보이지 않게 하기 위해서다. 첫 flow window보다는 먼저 큐에 들어간다.
+- eBPF 연결과 수집 설정 검증을 모두 마친 뒤, 첫 이벤트를 읽기 전에 첫 보고를 큐에 넣는다. Pod 정보 동기화나 eBPF 연결에 실패한 경우, 토폴로지 요약을 내보내기에 큐가 너무 작은 경우, 시작 도중 이미 종료 요청을 받은 경우에는 첫 보고를 보내지 않는다.
 - 이후 60초마다 하나씩 보낸다. `Time`이 분 단위로 내림되므로 노드당 분당 한 행이다(정확한 경계에서 같은 분에 두 행이 생기면 MAX/LAST 조회로 하나로 본다).
-- 종료가 시작되면(signal/context 취소) 즉시 멈추고, 최종 drain 전에 heartbeat goroutine을 join한다. 따라서 drain 이후 heartbeat가 큐에 들어가지 않고 종료 시간은 기존 `-tagcount-drain-timeout` 안에서 끝난다.
-- 다른 레코드와 같은 제한된 큐를 쓴다. 큐가 가득 차면 기다리지 않고 `dropped`로 센다. 재시도하지 않는다.
+- 종료 요청을 받으면 주기 보고를 멈춘다. 보고 작업이 끝난 뒤에 전송 큐를 비우므로 그동안 새 보고가 추가되지 않는다. `-tagcount-drain-timeout`은 전송 큐를 비우는 대기 시간만 제한한다. 수집기 정리와 진단 로그 기록을 포함한 전체 종료 시간의 상한은 아니다.
+- 다른 레코드와 같은 큐를 쓴다. 큐가 가득 차면 해당 보고를 버리고 `dropped`에 더한다. 이미 큐에 들어간 보고는 [다른 레코드와 같은 재접속 규칙](direct-tagcount.md)을 따른다.
 - 버전·노드 이름·cluster ID가 위 형식에 맞지 않으면 attach 전에 실행을 거부한다.
 
 ## 서버 해석
 
-화면 API는 요청 종료 시각 전 5분 안에 이 category 행이 하나라도 있으면 `reporting`으로 보고, `observer_node`별 최신 행의 `agent_version`으로 버전을 묶는다. 계약 전체는 서비스 네트워킹 공유 계약(`network.agent/v1alpha1`)을 따른다.
+화면 API에서 `reporting`은 조회 종료 시각 직전 5분 동안 보고가 있었다는 뜻이다. `observer_node`별로 최신 행의 `agent_version`을 사용한다. 조회 구간에 보고가 없다는 사실만으로 에이전트가 설치되지 않았다고 판단하지 않는다.

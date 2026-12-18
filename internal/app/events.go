@@ -69,6 +69,9 @@ type EventOptions struct {
 	OutputDrainTimeout  time.Duration
 	WindowExporter      WindowExporter
 	Topology            *topology.Config
+	// OnReady, if set, runs synchronously once after successful startup
+	// and before the first read, unless the context is already canceled.
+	OnReady func()
 }
 
 func RunEvents(reader collector.EventReader, output io.Writer, nodeName string, maxEvents int, now func() time.Time, resolver DestinationResolver, processes ProcessResolver) error {
@@ -101,6 +104,9 @@ func RunEventsWithOptions(ctx context.Context, reader collector.EventReader, out
 	defer func() {
 		retErr = errors.Join(retErr, encodeCollected(encoder, dnsCorrelator.Finish(encoder.captureTime())))
 	}()
+	if options.OnReady != nil && ctx.Err() == nil {
+		options.OnReady()
+	}
 	stream, cancel, capture := pumpEvents(reader, maxEvents, now)
 	encoder.captureTime = capture.time
 	defer cancel()

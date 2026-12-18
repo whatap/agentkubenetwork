@@ -15,6 +15,7 @@ import (
 	"github.com/whatap/agentkubenetwork/internal/app"
 	"github.com/whatap/agentkubenetwork/internal/collector"
 	"github.com/whatap/agentkubenetwork/internal/tagcount"
+	"github.com/whatap/agentkubenetwork/internal/topology"
 	xio "github.com/whatap/golib/io"
 	"github.com/whatap/golib/util/hexa32"
 )
@@ -104,8 +105,113 @@ func TestTagCountRunClosesAndReportsWhenBPFOpenFails(t *testing.T) {
 	}
 }
 
+func TestTagCountInvalidPipelineSendsNoHeartbeat(t *testing.T) {
+	collected := startCLITestCollector(t, setTagCountTestConfig(t))
+	var summary bytes.Buffer
+	reader := &cliEventReader{}
+	config := bpfRunConfig{NodeName: "node", Events: app.EventOptions{
+		OutputMode: "windows", WindowSize: 5 * time.Second,
+		Topology: &topology.Config{WindowSize: time.Minute, MaxEntries: 4096},
+	}}
+	err := runTagCount(t.Context(), io.Discard, &summary, func(collector.OpenOptions) (collector.EventReader, error) {
+		return reader, nil
+	}, config, tagcountRunOptions{QueueCapacity: 1, Timeout: time.Second, DrainTimeout: time.Second})
+	if err == nil || !strings.Contains(err.Error(), "export queue is too small") || reader.read || !reader.closed {
+		t.Fatalf("expected pipeline rejection after attach and before first read: err=%v read=%v closed=%v", err, reader.read, reader.closed)
+	}
+	var got tagcount.Summary
+	if err := json.Unmarshal(summary.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if packets := collected(); len(packets) != 0 || got.Queued != 0 || got.Written != 0 {
+		t.Fatalf("failed startup advertised a heartbeat: packets=%d queued=%d written=%d", len(packets), got.Queued, got.Written)
+	}
+}
+
+func TestTagCountCancellationDuringAttachSendsNoHeartbeat(t *testing.T) {
+	collected := startCLITestCollector(t, setTagCountTestConfig(t))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reader := &noEventReader{}
+	config := bpfRunConfig{NodeName: "node", Events: app.EventOptions{OutputMode: "windows", WindowSize: 5 * time.Second}}
+	var summary bytes.Buffer
+	err := runTagCount(ctx, io.Discard, &summary, func(collector.OpenOptions) (collector.EventReader, error) {
+		cancel()
+		return reader, nil
+	}, config, tagcountRunOptions{QueueCapacity: 4, Timeout: time.Second, DrainTimeout: time.Second})
+	if err != nil || !reader.closed {
+		t.Fatalf("cancelled attach: err=%v closed=%v", err, reader.closed)
+	}
+	var got tagcount.Summary
+	if err := json.Unmarshal(summary.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if packets := collected(); len(packets) != 0 || got.Queued != 0 || got.Written != 0 {
+		t.Fatalf("cancelled attach advertised a heartbeat: packets=%d queued=%d written=%d", len(packets), got.Queued, got.Written)
+	}
+}
+
+// Exercise the sender and exporter together. With no events, a rejection
+// of the initial heartbeat must stop the live capture, not wait for shutdown.
+func TestTagCountRejectionStopsRunWithoutRetry(t *testing.T) {
+	listener := setTagCountTestConfig(t)
+	if err := listener.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	reject := func() error {
+		conn, err := listener.AcceptTCP()
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			return err
+		}
+		header, _, err := readCLITestFrame(conn)
+		if err != nil {
+			return err
+		}
+		if header[1] != 0xff {
+			return errors.New("expected a key request")
+		}
+		header[1] = 0 // Collector rejection. No data frame may follow.
+		if _, err := conn.Write(header); err != nil {
+			return err
+		}
+		var b [1]byte
+		if n, err := conn.Read(b[:]); n != 0 || !errors.Is(err, io.EOF) {
+			return errors.New("expected disconnect after rejection")
+		}
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- reject() }()
+	reader := &tagcountSampleReader{read: true, stop: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var summary bytes.Buffer
+	config := bpfRunConfig{NodeName: "node", Events: app.EventOptions{OutputMode: "windows", WindowSize: 5 * time.Second}}
+	err := runTagCount(ctx, io.Discard, &summary, func(collector.OpenOptions) (collector.EventReader, error) {
+		return reader, nil
+	}, config, tagcountRunOptions{QueueCapacity: 4, Timeout: time.Second, DrainTimeout: time.Second})
+	if serverErr := <-done; serverErr != nil {
+		t.Fatal(serverErr)
+	}
+	var got struct {
+		tagcount.Summary
+		RunFailed bool `json:"run_failed"`
+	}
+	if err := json.Unmarshal(summary.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() != nil || err == nil || errors.Is(err, tagcount.ErrDrainTimeout) || !got.RunFailed ||
+		got.Queued != 1 || got.Failed != 1 || got.Retries != 0 || got.Written != 0 || got.Pending != 0 {
+		t.Fatalf("rejection did not stop capture without retry: err=%v summary=%+v", err, got)
+	}
+}
+
 // Partial windows never reach the backend; the only record is the heartbeat
-// that follows a successful attach.
+// sent after successful startup.
 func TestTagCountRunSendsOnlyTheHeartbeatForPartialWindows(t *testing.T) {
 	collected := startCLITestCollector(t, setTagCountTestConfig(t))
 	var output, summary bytes.Buffer
