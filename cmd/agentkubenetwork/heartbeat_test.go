@@ -30,6 +30,35 @@ func (s *heartbeatTestSender) sent() []*pack.TagCountPack {
 	return append([]*pack.TagCountPack(nil), s.packets...)
 }
 
+func TestAgentHeartbeatCancelledBeforeStart(t *testing.T) {
+	setVersionForTest(t, "0.2.0-cancelled")
+	synctest.Test(t, func(t *testing.T) {
+		sender := &heartbeatTestSender{}
+		exporter, err := tagcount.NewExporter(sender, tagcount.ExporterConfig{NodeName: "node", QueueCapacity: 4, DrainTimeout: time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		started := time.Now()
+		cancel() // Shutdown began during an otherwise successful attach.
+		stop := startAgentHeartbeat(ctx, exporter, tagcount.AgentHeartbeat{NodeName: "node", Version: version, StartedAt: started, PodIdentity: true}, heartbeatInterval)
+		synctest.Wait()
+		time.Sleep(2 * heartbeatInterval)
+		synctest.Wait()
+		stop()
+		stop()
+		if err := exporter.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got := exporter.Snapshot().Queued; got != 0 {
+			t.Errorf("queued %d heartbeats after cancellation, want 0", got)
+		}
+		if got := len(sender.sent()); got != 0 {
+			t.Errorf("delivered %d heartbeats after cancellation, want 0", got)
+		}
+	})
+}
+
 // The cadence runs on synctest's fake clock through the real bounded exporter:
 // one heartbeat at once, the next exactly one interval later, none after
 // shutdown begins.

@@ -16,11 +16,15 @@ type heartbeatExporter interface {
 	ExportAgentHeartbeat(tagcount.AgentHeartbeat) error
 }
 
-// startAgentHeartbeat queues one heartbeat before returning and then one per
+// Unless already canceled, startAgentHeartbeat queues one heartbeat before
+// returning and then one per
 // interval until ctx ends (shutdown begins) or stop is called. stop joins the
 // goroutine, so no heartbeat is queued after it returns; callers stop it
 // before the final drain, which keeps shutdown bounded by the drain timeout.
 func startAgentHeartbeat(parent context.Context, exporter heartbeatExporter, base tagcount.AgentHeartbeat, interval time.Duration) (stop func()) {
+	if parent.Err() != nil {
+		return func() {}
+	}
 	beat := func() {
 		h := base
 		h.Summary = exporter.Snapshot()

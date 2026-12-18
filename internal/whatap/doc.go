@@ -8,6 +8,8 @@
 // and serializes concurrent calls. A successful Send means only that the TCP
 // write completed, not that the collector acknowledged or stored the window.
 // Never automatically retry ErrAmbiguousDelivery; doing so can duplicate data.
+// ErrNoConnection means no data frame was written, so the same pack may be
+// sent again once a collector accepts connections.
 //
 // Each Send has one overall timeout, including waiting for another Send.
 // Connection attempts share the remaining time across configured servers.

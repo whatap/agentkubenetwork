@@ -26,6 +26,11 @@ var ErrAmbiguousDelivery = errors.New("whatap: ambiguous delivery")
 // ErrClosed is returned by Send after the terminal Close operation.
 var ErrClosed = errors.New("whatap: client closed")
 
+// ErrNoConnection means no configured collector accepted a connection and key
+// exchange before the request deadline, so no data frame was written. Unlike
+// ErrAmbiguousDelivery, the same pack may be sent again later.
+var ErrNoConnection = errors.New("whatap: no collector connection")
+
 // Config contains explicit, prevalidated collector settings. Timeout must be
 // positive; callers supply defaults. Servers must include numeric TCP ports.
 type Config struct {
@@ -185,11 +190,11 @@ func (c *Client) Identity() (int64, int32) {
 // Zero identity fields are filled in a copy; conflicting nonzero fields fail.
 // Callers must not mutate the pack or its values until Send returns. A nil
 // result promises TCP write completion only, not receipt, storage, or an ACK.
-func (c *Client) Send(ctx context.Context, p *pack.TagCountPack) error {
-	if ctx == nil {
+func (c *Client) Send(parent context.Context, p *pack.TagCountPack) error {
+	if parent == nil {
 		return errors.New("whatap: nil context")
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := context.WithTimeout(parent, c.timeout)
 	defer cancel()
 	stopClose := context.AfterFunc(c.closeCtx, cancel)
 	defer stopClose()
@@ -220,8 +225,8 @@ func (c *Client) Send(ctx context.Context, p *pack.TagCountPack) error {
 	}
 	var lastErr error
 	for i, server := range c.servers {
-		if err := c.operationError(ctx); err != nil {
-			return err
+		if c.operationError(ctx) != nil {
+			break
 		}
 		deadline, _ := ctx.Deadline()
 		attemptCtx, cancelAttempt := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(c.servers)-i))
@@ -242,9 +247,14 @@ func (c *Client) Send(ctx context.Context, p *pack.TagCountPack) error {
 		lastErr = err
 	}
 	if err := c.operationError(ctx); err != nil {
+		// Only this request's own timeout expired while connecting: no data
+		// frame was written. Closing and caller cancellation stay terminal.
+		if errors.Is(err, context.DeadlineExceeded) && parent.Err() == nil {
+			return fmt.Errorf("%w: %w", ErrNoConnection, errors.Join(err, lastErr))
+		}
 		return err
 	}
-	return fmt.Errorf("whatap: no collector connection: %w", lastErr)
+	return fmt.Errorf("%w: %w", ErrNoConnection, lastErr)
 }
 
 func (c *Client) serialize(p *pack.TagCountPack) (body []byte, err error) {

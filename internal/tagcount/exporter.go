@@ -8,10 +8,23 @@ import (
 	"time"
 
 	"github.com/whatap/agentkubenetwork/internal/flow"
+	"github.com/whatap/agentkubenetwork/internal/whatap"
 	"github.com/whatap/golib/lang/pack"
 )
 
 const MaxQueueCapacity = 16384
+
+// While no collector accepts a connection, the head-of-queue pack is retried
+// after a capped exponential backoff. Nothing was written, so this cannot
+// duplicate data; meanwhile Export keeps the queue bounded and counts overflow.
+const (
+	retryInitialBackoff = time.Second
+	retryMaxBackoff     = 30 * time.Second
+)
+
+func nextRetryBackoff(d time.Duration) time.Duration {
+	return min(2*d, retryMaxBackoff)
+}
 
 var (
 	ErrClosed       = errors.New("tagcount exporter is closed")
@@ -41,6 +54,7 @@ type Summary struct {
 	Failed                 uint64 `json:"failed"`
 	Dropped                uint64 `json:"dropped"`
 	Pending                uint64 `json:"pending"`
+	Retries                uint64 `json:"retries"`
 	SkippedPartial         uint64 `json:"skipped_partial"`
 	SkippedUnmeasured      uint64 `json:"skipped_unmeasured"`
 	SkippedIncompleteTuple uint64 `json:"skipped_incomplete_tuple"`
@@ -163,21 +177,65 @@ func (e *Exporter) run() {
 	defer close(e.done)
 	defer e.closeSender()
 	for p := range e.queue {
-		if e.ctx.Err() != nil {
+		if e.ctx.Err() != nil || !e.deliver(p) {
 			return
 		}
+	}
+}
+
+// deliver sends one pack and reports whether the worker may continue.
+//   - no collector connection: nothing was written; wait and send the same
+//     pack again until it is written or Close cancels the exporter, which
+//     leaves it pending.
+//   - ambiguous delivery: count it as failed, never replay it, go on.
+//   - cancellation or sender closure during exporter cancellation: leave the
+//     unwritten pack pending and stop.
+//   - anything else: terminal.
+func (e *Exporter) deliver(p *pack.TagCountPack) bool {
+	backoff := retryInitialBackoff
+	for {
 		err := e.sender.Send(e.ctx, p)
-		e.mu.Lock()
-		if err != nil {
-			e.summary.Failed++
-		} else {
-			e.summary.Written++
-		}
-		e.mu.Unlock()
-		if err != nil {
+		switch {
+		case err == nil:
+			e.count(&e.summary.Written)
+			return true
+		case errors.Is(err, whatap.ErrNoConnection):
+			if e.ctx.Err() != nil {
+				return false // canceled by Close: the unwritten pack stays pending
+			}
+			e.count(&e.summary.Retries)
+			if !e.wait(backoff) {
+				return false
+			}
+			backoff = nextRetryBackoff(backoff)
+		case errors.Is(err, whatap.ErrAmbiguousDelivery):
+			e.count(&e.summary.Failed)
+			return true
+		case e.ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, whatap.ErrClosed)):
+			return false
+		default:
+			e.count(&e.summary.Failed)
 			e.fail(err)
-			return
+			return false
 		}
+	}
+}
+
+func (e *Exporter) count(counter *uint64) {
+	e.mu.Lock()
+	*counter++
+	e.mu.Unlock()
+}
+
+// wait sleeps for d unless the exporter is canceled first.
+func (e *Exporter) wait(d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-e.ctx.Done():
+		return false
 	}
 }
 
@@ -199,11 +257,15 @@ func (e *Exporter) Close() error {
 			timeoutErr = ErrDrainTimeout
 			e.cancel()
 			e.closeSender()
+			<-e.done
 		}
 		e.closeErr = errors.Join(e.Err(), timeoutErr)
 		summary := e.Snapshot()
 		if summary.Dropped > 0 {
 			e.closeErr = errors.Join(e.closeErr, fmt.Errorf("%w: dropped=%d", ErrQueueLoss, summary.Dropped))
+		}
+		if summary.Failed > 0 && e.Err() == nil {
+			e.closeErr = errors.Join(e.closeErr, fmt.Errorf("tagcount windows with unknown delivery after a failed write: %d", summary.Failed))
 		}
 		if summary.Pending > 0 {
 			e.closeErr = errors.Join(e.closeErr, fmt.Errorf("tagcount pending windows not confirmed written: %d", summary.Pending))

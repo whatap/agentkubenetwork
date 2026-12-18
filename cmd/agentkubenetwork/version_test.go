@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"io"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -23,6 +25,44 @@ func captureStderr(t *testing.T) *bytes.Buffer {
 	stderr = &buffer
 	t.Cleanup(func() { stderr = previous })
 	return &buffer
+}
+
+func TestMakefileVersionValidation(t *testing.T) {
+	for _, target := range []string{"build", "image-binaries"} {
+		t.Run(target, func(t *testing.T) {
+			for _, tc := range []struct {
+				name    string
+				version string
+				valid   bool
+			}{
+				{"release", "0.2.0", true},
+				{"git-describe", "v0.2.0-3-gabcdef1-dirty", true},
+				{"slash", "bad/version", false},
+				{"too-long", strings.Repeat("a", 65), false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					dir := t.TempDir()
+					cmd := exec.Command("make", "-C", "../..", target,
+						"GO=true", "VERSION="+tc.version,
+						"BIN_DIR="+filepath.Join(dir, "bin"),
+						"DIST_DIR="+filepath.Join(dir, "image-binaries"))
+					output, err := cmd.CombinedOutput()
+					if tc.valid {
+						if err != nil {
+							t.Fatalf("make %s rejected VERSION=%q: %v\n%s", target, tc.version, err, output)
+						}
+						return
+					}
+					if err == nil {
+						t.Fatalf("make %s accepted VERSION=%q, want rejection\n%s", target, tc.version, output)
+					}
+					if !bytes.Contains(output, []byte("VERSION")) {
+						t.Fatalf("make %s failed without a VERSION diagnostic: %v\n%s", target, err, output)
+					}
+				})
+			}
+		})
+	}
 }
 
 func TestCLIVersionPrintsBuildVersionBeforeAnyValidation(t *testing.T) {
