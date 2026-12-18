@@ -104,8 +104,10 @@ func TestTagCountRunClosesAndReportsWhenBPFOpenFails(t *testing.T) {
 	}
 }
 
-func TestTagCountRunReportsPartialWithoutDialing(t *testing.T) {
-	listener := setTagCountTestConfig(t)
+// Partial windows never reach the backend; the only record is the heartbeat
+// that follows a successful attach.
+func TestTagCountRunSendsOnlyTheHeartbeatForPartialWindows(t *testing.T) {
+	collected := startCLITestCollector(t, setTagCountTestConfig(t))
 	var output, summary bytes.Buffer
 	reader := &cliEventReader{}
 	config := bpfRunConfig{NodeName: "node", Events: app.EventOptions{OutputMode: "windows", WindowSize: 5 * time.Second, AllowedLateness: time.Second}}
@@ -119,20 +121,15 @@ func TestTagCountRunReportsPartialWithoutDialing(t *testing.T) {
 	if err := json.Unmarshal(summary.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.SkippedPartial != 1 || got.Written != 0 || got.Queued != 0 || got.Failed != 0 || !reader.closed {
+	if got.SkippedPartial != 1 || got.Written != 1 || got.Queued != 1 || got.Failed != 0 || !reader.closed {
 		t.Fatalf("partial-only run: %+v closed=%v", got, reader.closed)
 	}
 	if !strings.Contains(output.String(), `"partial":true`) {
 		t.Fatal("partial window disappeared from diagnostic JSONL")
 	}
-	if err := listener.SetDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
-	if conn, err := listener.Accept(); err == nil {
-		conn.Close()
-		t.Fatal("partial-only run opened a backend connection")
-	} else if timeout, ok := err.(net.Error); !ok || !timeout.Timeout() {
-		t.Fatalf("unexpected listener error: %v", err)
+	packets := collected()
+	if len(packets) != 1 || packets[0].Category != tagcount.AgentCategory {
+		t.Fatalf("partial-only run sent %d records, want only the heartbeat", len(packets))
 	}
 }
 

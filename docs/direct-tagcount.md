@@ -12,7 +12,7 @@ eBPF → Observation → 완료된 flow.Window
                            → WhaTap TCP 세션 → 수집 서버
 ```
 
-L7/DNS/coverage도 기존 타입 그대로 별도 TagCount category로 전송하며, `-stdout=jsonl`일 때 진단 JSONL도 출력한다. [L7 TagCount](l7-tagcount.md)에 필드·지연 경계·기존 Kubernetes 데이터 연결 계약을 정리했다. 직접 전송은 `-source=ebpf`와 `-output-mode=windows` 또는 `both`에서만 지원한다. `stdin`의 EOF 기반 배치 동작과 L4 전용 Java 브리지는 변경하지 않는다. 직접 전송과 기존 Java 브리지 전송을 같은 창에 동시에 사용하면 중복 전송될 수 있다.
+노드마다 분당 하나의 에이전트 heartbeat(`kube_network_agent_v1alpha1`: 빌드 버전, 기능 사용 여부, 누적 전송 카운터)도 함께 보낸다. [에이전트 버전과 heartbeat](agent-heartbeat.md)를 참고한다. L7/DNS/coverage도 기존 타입 그대로 별도 TagCount category로 전송하며, `-stdout=jsonl`일 때 진단 JSONL도 출력한다. [L7 TagCount](l7-tagcount.md)에 필드·지연 경계·기존 Kubernetes 데이터 연결 계약을 정리했다. 직접 전송은 `-source=ebpf`와 `-output-mode=windows` 또는 `both`에서만 지원한다. `stdin`의 EOF 기반 배치 동작과 L4 전용 Java 브리지는 변경하지 않는다. 직접 전송과 기존 Java 브리지 전송을 같은 창에 동시에 사용하면 중복 전송될 수 있다.
 
 ## 설정
 
@@ -80,7 +80,9 @@ sudo ./bin/agentkubenetwork \
 - 키 협상 응답 헤더의 전송 키는 0 또는 복호화한 본문에서 발급한 키와 같은 값만 허용한다. 프로젝트·객체·응답 종류나 헤더/본문 키가 불일치하면 거절한다.
 - 이 방식은 기존 WhaTap의 **AES-ECB 호환 프로토콜이지 TLS나 인증 암호화(AEAD)가 아니다**. `secure`라는 원본 패키지 이름만으로 현대적인 전송 보안이 보장된다고 해석하지 않는다. 승인된 네트워크 경계에서만 사용한다.
 - 아직 데이터 팩을 쓰지 않은 연결·협상 단계에서만 설정된 다른 서버를 시도할 수 있다. 전체 연결·협상·쓰기에는 요청 제한 시간이 적용된다.
-- 전송 오류는 수집 경로에 전파되고 nonzero 종료한다. 쓰기 후 결과가 불명확한 팩을 자동 재전송하지 않는다. 지속 재시도, 디스크 버퍼, exactly-once는 제공하지 않는다.
+- 설정된 모든 서버가 연결을 거부하거나 요청 제한 시간 안에 연결·키 협상을 끝내지 못하면(`whatap.ErrNoConnection`, 데이터 프레임을 쓰지 않음) 종료하지 않는다. 같은 팩을 1초에서 두 배씩 늘려 최대 30초 간격으로 다시 보내며, 재시도 대기(backoff)를 예약할 때마다 `retries`를 1씩 늘린다. 대기 중 취소되어 실제 재시도가 이루어지지 않아도 센다. collector 재배포로 Pod가 재시작되지 않는다. 그동안 수집은 계속 큐에 넣고, 큐가 차면 기존대로 `dropped`로 센다. 종료 시에는 `-tagcount-drain-timeout`까지만 재시도하고 남은 팩은 `pending`으로 보고한다.
+- 쓰기 후 결과가 불명확한 팩(`whatap.ErrAmbiguousDelivery`)은 자동 재전송하지 않는다. `failed`로 세고 다음 팩을 보내며, 종료 결과는 nonzero다. 그 밖의 전송 오류(닫힌 클라이언트, 잘못된 팩·identity 등)는 수집 경로에 전파되고 nonzero 종료한다. 디스크 버퍼, exactly-once는 제공하지 않는다.
+- 기본 설정에서 견디는 장애 시간: topology 요약이 꺼져 있으면(기본값) 장애 시간에 한도는 없다. 큐에 남은 1,024개만 복구 후 전송되고 이후 창은 `dropped`다(창당 레코드가 D개인 5초 상세 창이면 약 5×1,024/D초 뒤부터 누락). topology 요약을 켜면 1분 창마다 요약 S행이 대기열에 쌓이고, 대기 행이 `-topology-max-entries`(4,096)를 넘는 창 마감에서 중단한다. 큐가 상세 레코드로 이미 찼다면 약 ⌊4,096/S⌋분(S=4,096이면 1~2분, 1,000이면 약 4분, 100이면 약 40분)을 견딘다. 큐가 비어 있었다면 최대 1,024행을 더 받는다.
 - 큐는 기본 1,024개, 최대 16,384개다. 꽉 차면 수집 루프를 대기시키지 않고 창을 누락 계수한다. JSONL의 `network.tagcount.drop/v1alpha1`과 최종 요약으로 보고하며, 큐 손실이 있으면 종료 결과도 nonzero다. opt-in topology 요약 행은 예외다. 누락시키지 않고 자리가 날 때 다시 넣는다([토폴로지 TagCount 계약](topology-tagcount.md)).
 - 종료 제한 시간 초과 시 네트워크 작업을 취소하고 연결을 닫는다. 남아 있는 창을 성공으로 세지 않는다.
 - 수집 취소로 직접 닫은 ring reader의 `os.ErrClosed`는 정상 종료로 처리한다. 중단 요청 전 발생한 닫힘 오류와 다른 읽기 오류는 숨기지 않는다.
@@ -90,10 +92,11 @@ sudo ./bin/agentkubenetwork \
 
 | 항목 | 의미 |
 |---|---|
-| `queued` | 전송 큐에 들어간 레코드(L4/HTTP/DNS/coverage 및 opt-in topology 합계) |
+| `queued` | 전송 큐에 들어간 레코드(L4/HTTP/DNS/coverage/heartbeat 및 opt-in topology 합계) |
 | `written` | TCP 쓰기가 오류 없이 끝난 레코드; **서버 저장/ACK가 아님** |
 | `failed` | 전송 시도에서 오류가 난 레코드; 수신 여부가 불명확할 수 있음 |
 | `pending` | 큐에 들어갔지만 쓰기 완료/실패로 아직 분류되지 않은 레코드 |
+| `retries` | collector에 연결하지 못해 재시도 대기(backoff)를 예약한 횟수(실제 재전송 횟수나 레코드 수가 아님) |
 | `dropped` | 큐 초과로 들어가지 못한 레코드(다시 넣는 topology 요약 행은 제외) |
 | `skipped_partial`, `skipped_unmeasured`, `skipped_incomplete_tuple` | 계약상 전송 대상이 아닌 창; 포트가 없는 관측도 별도로 계수 |
 
